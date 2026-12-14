@@ -105,6 +105,16 @@ class LumoraCameraChannel(
                 engine.setFocusPoint(x, y)
                 result.success(null)
             }
+            "setFlashMode" -> {
+                val mode = call.argument<String>("mode") ?: "off"
+                engine.setFlashMode(mode)
+                result.success(null)
+            }
+            "setZoom" -> {
+                val zoom = call.argument<Number>("zoom")?.toFloat() ?: 1.0f
+                engine.setZoom(zoom)
+                result.success(null)
+            }
             "capturePhoto" -> {
                 val captureRaw = call.argument<Boolean>("captureRaw") ?: false
                 engine.capturePhoto(

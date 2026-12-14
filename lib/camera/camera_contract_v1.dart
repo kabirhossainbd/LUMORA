@@ -416,6 +416,14 @@ class LumoraCameraClient {
     });
   }
 
+  Future<void> setFlashMode(String mode) async {
+    await _channel.invokeMethod<void>('setFlashMode', {'mode': mode});
+  }
+
+  Future<void> setZoom(double zoom) async {
+    await _channel.invokeMethod<void>('setZoom', {'zoom': zoom});
+  }
+
   Future<CapturedPhoto> capturePhoto({bool captureRaw = false}) async {
     final result = await _channel.invokeMapMethod<Object?, Object?>(
       'capturePhoto',

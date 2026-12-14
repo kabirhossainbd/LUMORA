@@ -100,6 +100,16 @@ final class LumoraCameraChannel: NSObject {
       let y = (args?["y"] as? NSNumber)?.doubleValue ?? 0.5
       engine.setFocusPoint(normX: x, normY: y)
       result(nil)
+    case "setFlashMode":
+      let args = call.arguments as? [String: Any]
+      let mode = args?["mode"] as? String ?? "off"
+      engine.setFlashMode(mode)
+      result(nil)
+    case "setZoom":
+      let args = call.arguments as? [String: Any]
+      let zoom = (args?["zoom"] as? NSNumber)?.doubleValue ?? 1.0
+      engine.setZoom(zoom)
+      result(nil)
     case "capturePhoto":
       let args = call.arguments as? [String: Any]
       let captureRaw = args?["captureRaw"] as? Bool ?? false

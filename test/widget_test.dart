@@ -65,6 +65,8 @@ void main() {
             case 'setLut':
             case 'setManualControls':
             case 'setFocusPoint':
+            case 'setFlashMode':
+            case 'setZoom':
             case 'stopPreview':
             case 'startRecording':
               return null;
@@ -114,6 +116,15 @@ void main() {
     await tester.tap(find.byType(Texture));
     await tester.pumpAndSettle();
     expect(calls, contains('setFocusPoint'));
+
+    await tester.tap(find.text('1.0x'));
+    await tester.pumpAndSettle();
+    expect(calls, contains('setZoom'));
+    expect(find.text('2.0x'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Toggle Torch'));
+    await tester.pumpAndSettle();
+    expect(calls, contains('setFlashMode'));
 
     await tester.tap(find.byType(Switch));
     await tester.pumpAndSettle();

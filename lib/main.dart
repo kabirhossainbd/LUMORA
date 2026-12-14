@@ -104,6 +104,8 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
   int _selectedVideoFps = 30;
   double _lutIntensity = 0.0;
   bool _lutEnabled = false;
+  bool _torchOn = false;
+  double _zoom = 1.0;
   Offset? _focusReticleNormalized;
   Timer? _focusReticleTimer;
   DateTime _lastControlSentAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -194,6 +196,45 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
       if (!mounted) return;
       setState(() => _error = '${e.code}: ${e.message ?? 'Preview error'}');
     }
+  }
+
+  Future<void> _switchCamera() async {
+    final cameras = _report?.cameras ?? const [];
+    if (cameras.length < 2 || _selectedCamera == null) return;
+    final idx = cameras.indexWhere(
+      (c) => c.cameraId == _selectedCamera!.cameraId,
+    );
+    final nextCam = cameras[(idx + 1) % cameras.length];
+    final wasPreviewing = _preview != null;
+    if (wasPreviewing) {
+      await widget.cameraClient.stopPreview();
+    }
+    if (!mounted) return;
+    setState(() {
+      _selectedCamera = nextCam;
+      _preview = null;
+      _torchOn = false;
+      _zoom = 1.0;
+      _isoValue = nextCam.isoRange?[0].toDouble();
+    });
+    if (wasPreviewing) {
+      await _togglePreview();
+    }
+  }
+
+  Future<void> _toggleTorch() async {
+    if (!(_selectedCamera?.flashSupported ?? false)) return;
+    final next = !_torchOn;
+    await widget.cameraClient.setFlashMode(next ? 'torch' : 'off');
+    if (!mounted) return;
+    setState(() => _torchOn = next);
+  }
+
+  Future<void> _cycleZoom() async {
+    final nextZoom = _zoom < 1.5 ? 2.0 : (_zoom < 2.5 ? 3.0 : 1.0);
+    await widget.cameraClient.setZoom(nextZoom);
+    if (!mounted) return;
+    setState(() => _zoom = nextZoom);
   }
 
   Future<void> _toggleLut(bool enabled) async {
@@ -586,6 +627,29 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
+                            if (cam.flashSupported) ...[
+                              IconButton.filledTonal(
+                                onPressed: _toggleTorch,
+                                icon: Icon(
+                                  _torchOn ? Icons.flash_on : Icons.flash_off,
+                                ),
+                                tooltip: 'Toggle Torch',
+                              ),
+                              const SizedBox(width: 6),
+                            ],
+                            ActionChip(
+                              label: Text('${_zoom.toStringAsFixed(1)}x'),
+                              onPressed: _cycleZoom,
+                            ),
+                            const SizedBox(width: 6),
+                            if ((_report?.cameras.length ?? 0) > 1) ...[
+                              IconButton.filledTonal(
+                                onPressed: _isRecording ? null : _switchCamera,
+                                icon: const Icon(Icons.cameraswitch),
+                                tooltip: 'Switch Camera',
+                              ),
+                              const SizedBox(width: 6),
+                            ],
                             IconButton.filledTonal(
                               onPressed: () =>
                                   setState(() => _showGrid = !_showGrid),
@@ -594,7 +658,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                               ),
                               tooltip: 'Toggle Grid',
                             ),
-                            const SizedBox(width: 8),
+                            const SizedBox(width: 6),
                             IconButton.filledTonal(
                               onPressed: _togglePreview,
                               icon: const Icon(Icons.stop),

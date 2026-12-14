@@ -55,6 +55,9 @@ class Camera2Engine(
     @Volatile
     private var lastAutoIso: Int = 200
 
+    @Volatile
+    private var activeFlashMode: String = "off"
+
     private var pendingIso: Int? = null
     private var pendingExposureNs: Long? = null
     private var pendingFocus: Float? = null
@@ -316,6 +319,52 @@ class Camera2Engine(
 
     fun setLut(cubeText: String?, intensity: Float) {
         renderer?.updateLut(cubeText, intensity)
+    }
+
+    fun setFlashMode(mode: String) {
+        activeFlashMode = mode
+        cameraHandler.post {
+            val session = captureSession ?: return@post
+            val builder = previewBuilder ?: return@post
+            val chars = activeCharacteristics ?: return@post
+            if (chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) != true) return@post
+
+            when (mode) {
+                "torch" -> builder.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_TORCH)
+                else -> builder.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF)
+            }
+            runCatching {
+                session.setRepeatingRequest(builder.build(), previewCaptureCallback, cameraHandler)
+            }
+        }
+    }
+
+    fun setZoom(zoom: Float) {
+        cameraHandler.post {
+            val session = captureSession ?: return@post
+            val builder = previewBuilder ?: return@post
+            val chars = activeCharacteristics ?: return@post
+            val maxZoom = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
+            val clampedZoom = zoom.coerceIn(1f, maxOf(1f, maxZoom))
+
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, clampedZoom)
+            } else {
+                val activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+                    ?: return@post
+                val cropW = (activeArray.width() / clampedZoom).toInt()
+                val cropH = (activeArray.height() / clampedZoom).toInt()
+                val left = (activeArray.width() - cropW) / 2
+                val top = (activeArray.height() - cropH) / 2
+                builder.set(
+                    CaptureRequest.SCALER_CROP_REGION,
+                    android.graphics.Rect(left, top, left + cropW, top + cropH),
+                )
+            }
+            runCatching {
+                session.setRepeatingRequest(builder.build(), previewCaptureCallback, cameraHandler)
+            }
+        }
     }
 
     fun setFocusPoint(normX: Float, normY: Float) {

@@ -205,6 +205,30 @@ final class AVFoundationEngine: NSObject {
     renderer?.updateLut(cubeText: cubeText, intensity: intensity)
   }
 
+  func setFlashMode(_ mode: String) {
+    sessionQueue.async { [weak self] in
+      guard let device = self?.activeDevice, device.hasTorch else { return }
+      try? device.lockForConfiguration()
+      if mode == "torch" && device.isTorchModeSupported(.on) {
+        device.torchMode = .on
+      } else if device.isTorchModeSupported(.off) {
+        device.torchMode = .off
+      }
+      device.unlockForConfiguration()
+    }
+  }
+
+  func setZoom(_ zoom: Double) {
+    sessionQueue.async { [weak self] in
+      guard let device = self?.activeDevice else { return }
+      let maxZoom = min(device.activeFormat.videoMaxZoomFactor, 8.0)
+      let clamped = max(1.0, min(maxZoom, CGFloat(zoom)))
+      try? device.lockForConfiguration()
+      device.videoZoomFactor = clamped
+      device.unlockForConfiguration()
+    }
+  }
+
   func setFocusPoint(normX: Double, normY: Double) {
     sessionQueue.async { [weak self] in
       guard let device = self?.activeDevice else { return }
