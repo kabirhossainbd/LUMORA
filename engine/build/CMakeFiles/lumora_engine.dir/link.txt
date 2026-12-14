@@ -1,0 +1,2 @@
+/usr/bin/ar qc liblumora_engine.a CMakeFiles/lumora_engine.dir/src/color_science/color_science.cpp.o CMakeFiles/lumora_engine.dir/src/lut/cube_lut.cpp.o CMakeFiles/lumora_engine.dir/src/enhance/image_processor.cpp.o CMakeFiles/lumora_engine.dir/src/c_api.cpp.o
+/usr/bin/ranlib liblumora_engine.a

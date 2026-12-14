@@ -1,0 +1,94 @@
+package com.example.lumora.camera
+
+import android.content.Context
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
+import android.os.Build
+
+/**
+ * Queries real Camera2 hardware capabilities at runtime without assuming
+ * any feature is available on the device.
+ */
+object CapabilityProbe {
+
+    fun probeAllCameras(context: Context): List<Map<String, Any?>> {
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+            ?: return emptyList()
+
+        return manager.cameraIdList.mapNotNull { cameraId ->
+            runCatching {
+                val chars = manager.getCameraCharacteristics(cameraId)
+                inspectCamera(cameraId, chars)
+            }.getOrNull()
+        }
+    }
+
+    private fun inspectCamera(
+        cameraId: String,
+        chars: CameraCharacteristics,
+    ): Map<String, Any?> {
+        val facing = when (chars.get(CameraCharacteristics.LENS_FACING)) {
+            CameraCharacteristics.LENS_FACING_BACK -> "back"
+            CameraCharacteristics.LENS_FACING_FRONT -> "front"
+            CameraCharacteristics.LENS_FACING_EXTERNAL -> "external"
+            else -> "unknown"
+        }
+
+        val hwLevel = when (chars.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)) {
+            CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY -> "legacy"
+            CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED -> "limited"
+            CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL -> "full"
+            CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_3 -> "level_3"
+            CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_EXTERNAL -> "external"
+            else -> "unknown"
+        }
+
+        val capabilities = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+            ?: IntArray(0)
+
+        val supportsManualSensor = capabilities.contains(
+            CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR,
+        )
+        val supportsManualPostProcessing = capabilities.contains(
+            CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING,
+        )
+        val supportsRaw = capabilities.contains(
+            CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW,
+        )
+        val supportsLogicalMultiCamera = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            capabilities.contains(
+                CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA,
+            )
+        } else {
+            false
+        }
+
+        val isoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+        val exposureRangeNs = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+        val minFocusDistance = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)
+        val focalLengths = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+            ?.map { it.toDouble() } ?: emptyList()
+
+        val fpsRanges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            ?.map { listOf(it.lower, it.upper) } ?: emptyList()
+
+        val flashSupported = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+
+        return mapOf(
+            "cameraId" to cameraId,
+            "facing" to facing,
+            "hardwareLevel" to hwLevel,
+            "supportsManualSensor" to supportsManualSensor,
+            "supportsManualPostProcessing" to supportsManualPostProcessing,
+            "supportsRaw" to supportsRaw,
+            "supportsLogicalMultiCamera" to supportsLogicalMultiCamera,
+            "flashSupported" to flashSupported,
+            "isoRange" to isoRange?.let { listOf(it.lower, it.upper) },
+            "exposureTimeRangeNs" to exposureRangeNs?.let { listOf(it.lower, it.upper) },
+            "minimumFocusDistanceDiopters" to minFocusDistance?.toDouble(),
+            "focalLengthsMm" to focalLengths,
+            "targetFpsRanges" to fpsRanges,
+        )
+    }
+}

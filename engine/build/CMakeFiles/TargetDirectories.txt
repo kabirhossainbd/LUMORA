@@ -1,0 +1,5 @@
+/Volumes/DATA/FlutterProject/LUMORA/engine/build/CMakeFiles/lumora_engine.dir
+/Volumes/DATA/FlutterProject/LUMORA/engine/build/CMakeFiles/lumora_engine_tests.dir
+/Volumes/DATA/FlutterProject/LUMORA/engine/build/CMakeFiles/test.dir
+/Volumes/DATA/FlutterProject/LUMORA/engine/build/CMakeFiles/edit_cache.dir
+/Volumes/DATA/FlutterProject/LUMORA/engine/build/CMakeFiles/rebuild_cache.dir

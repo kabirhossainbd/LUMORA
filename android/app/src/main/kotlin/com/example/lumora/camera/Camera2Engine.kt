@@ -1,0 +1,552 @@
+package com.example.lumora.camera
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.ImageFormat
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.DngCreator
+import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.MeteringRectangle
+import android.hardware.camera2.params.RggbChannelVector
+import android.media.ImageReader
+import android.os.Handler
+import android.os.HandlerThread
+import androidx.core.content.ContextCompat
+import io.flutter.view.TextureRegistry
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * Native Camera2 engine managing device lifecycle, gated manual controls,
+ * zero-copy GL preview output, and original-preserving still capture.
+ */
+class Camera2Engine(
+    private val context: Context,
+    private val textureRegistry: TextureRegistry,
+) {
+    private val cameraThread = HandlerThread("LumoraCamera2").apply { start() }
+    private val cameraHandler = Handler(cameraThread.looper)
+
+    private var textureEntry: TextureRegistry.SurfaceTextureEntry? = null
+    private var renderer: GlPreviewRenderer? = null
+    private var cameraDevice: CameraDevice? = null
+    private var captureSession: CameraCaptureSession? = null
+    private var imageReader: ImageReader? = null
+    private var rawImageReader: ImageReader? = null
+    private var previewBuilder: CaptureRequest.Builder? = null
+    private var activeCharacteristics: CameraCharacteristics? = null
+    private var activeWidth = 1920
+    private var activeHeight = 1080
+    private var videoRecorder: VideoRecorder? = null
+
+    @Volatile
+    private var lastAutoExposureTimeNs: Long = 16_666_666L
+
+    @Volatile
+    private var lastAutoIso: Int = 200
+
+    private var pendingIso: Int? = null
+    private var pendingExposureNs: Long? = null
+    private var pendingFocus: Float? = null
+    private var pendingWbKelvin: Float? = null
+    private var pendingIsAutoAe: Boolean = false
+    private var pendingResetAll: Boolean = false
+
+    private val previewCaptureCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            result: TotalCaptureResult,
+        ) {
+            if (request.get(CaptureRequest.CONTROL_AE_MODE) !=
+                CameraMetadata.CONTROL_AE_MODE_OFF
+            ) {
+                result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let {
+                    lastAutoExposureTimeNs = it
+                }
+                result.get(CaptureResult.SENSOR_SENSITIVITY)?.let {
+                    lastAutoIso = it
+                }
+            }
+        }
+    }
+
+    private val applyManualRunnable = Runnable {
+        applyPendingManualControls()
+    }
+
+    fun startPreview(
+        cameraId: String,
+        width: Int,
+        height: Int,
+        onReady: (Map<String, Any>) -> Unit,
+        onError: (String, String) -> Unit,
+    ) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            onError("PERMISSION_DENIED", "Camera permission is not granted.")
+            return
+        }
+
+        stopPreview()
+
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val chars = manager.getCameraCharacteristics(cameraId)
+        activeCharacteristics = chars
+
+        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val supportedSizes = map?.getOutputSizes(android.graphics.SurfaceTexture::class.java)
+        val chosenSize = supportedSizes
+            ?.filter { it.width <= 1920 && it.height <= 1080 }
+            ?.maxByOrNull { it.width * it.height }
+            ?: android.util.Size(width, height)
+
+        val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        val isPortraitRotated = sensorOrientation == 90 || sensorOrientation == 270
+        val outW = if (isPortraitRotated) chosenSize.height else chosenSize.width
+        val outH = if (isPortraitRotated) chosenSize.width else chosenSize.height
+
+        activeWidth = outW
+        activeHeight = outH
+
+        val entry = textureRegistry.createSurfaceTexture()
+        textureEntry = entry
+        val glRenderer = GlPreviewRenderer(
+            outputSurfaceTexture = entry.surfaceTexture(),
+            inputWidth = chosenSize.width,
+            inputHeight = chosenSize.height,
+            outputWidth = outW,
+            outputHeight = outH,
+        )
+        renderer = glRenderer
+        val previewSurface = glRenderer.initializeAndGetInputSurface()
+
+        val reader = ImageReader.newInstance(chosenSize.width, chosenSize.height, ImageFormat.JPEG, 2)
+        imageReader = reader
+
+        val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
+        val supportsRaw = caps.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW)
+        val rawSize = if (supportsRaw) {
+            map?.getOutputSizes(ImageFormat.RAW_SENSOR)?.maxByOrNull { it.width * it.height }
+        } else {
+            null
+        }
+        val rawReader = rawSize?.let {
+            ImageReader.newInstance(it.width, it.height, ImageFormat.RAW_SENSOR, 2)
+        }
+        rawImageReader = rawReader
+
+        openCameraDevice(manager, cameraId, previewSurface, reader, rawReader, entry.id(), outW, outH, onReady, onError)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openCameraDevice(
+        manager: CameraManager,
+        cameraId: String,
+        previewSurface: android.view.Surface,
+        reader: ImageReader,
+        rawReader: ImageReader?,
+        textureId: Long,
+        width: Int,
+        height: Int,
+        onReady: (Map<String, Any>) -> Unit,
+        onError: (String, String) -> Unit,
+    ) {
+        manager.openCamera(
+            cameraId,
+            object : CameraDevice.StateCallback() {
+                override fun onOpened(camera: CameraDevice) {
+                    cameraDevice = camera
+                    val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                        addTarget(previewSurface)
+                    }
+                    previewBuilder = builder
+                    val targets = buildList {
+                        add(previewSurface)
+                        add(reader.surface)
+                        if (rawReader != null) add(rawReader.surface)
+                    }
+                    @Suppress("DEPRECATION")
+                    camera.createCaptureSession(
+                        targets,
+                        object : CameraCaptureSession.StateCallback() {
+                            override fun onConfigured(session: CameraCaptureSession) {
+                                captureSession = session
+                                session.setRepeatingRequest(
+                                    builder.build(),
+                                    previewCaptureCallback,
+                                    cameraHandler,
+                                )
+                                onReady(
+                                    mapOf(
+                                        "textureId" to textureId,
+                                        "width" to width,
+                                        "height" to height,
+                                    ),
+                                )
+                            }
+
+                            override fun onConfigureFailed(session: CameraCaptureSession) {
+                                onError("SESSION_FAILED", "Failed to configure Camera2 session.")
+                            }
+                        },
+                        cameraHandler,
+                    )
+                }
+
+                override fun onDisconnected(camera: CameraDevice) {
+                    stopRecording()
+                    camera.close()
+                    cameraDevice = null
+                }
+
+                override fun onError(camera: CameraDevice, error: Int) {
+                    stopRecording()
+                    camera.close()
+                    cameraDevice = null
+                    onError("CAMERA_ERROR", "CameraDevice error code $error")
+                }
+            },
+            cameraHandler,
+        )
+    }
+
+    fun setManualControls(
+        iso: Int?,
+        exposureTimeNs: Long?,
+        focusDistance: Float?,
+        wbKelvin: Float? = null,
+        resetAll: Boolean = false,
+    ) {
+        cameraHandler.removeCallbacks(applyManualRunnable)
+        pendingIso = iso
+        pendingExposureNs = exposureTimeNs
+        pendingFocus = focusDistance
+        pendingWbKelvin = wbKelvin
+        pendingResetAll = resetAll
+        pendingIsAutoAe = resetAll || (iso == null && exposureTimeNs == null && focusDistance == null && wbKelvin == null)
+        cameraHandler.post(applyManualRunnable)
+    }
+
+    private fun applyPendingManualControls() {
+        val session = captureSession ?: return
+        val builder = previewBuilder ?: return
+        val chars = activeCharacteristics ?: return
+
+        val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
+        val supportsManual = caps.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
+        val supportsManualPost = caps.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING)
+
+        val iso = pendingIso
+        val exposureTimeNs = pendingExposureNs
+        val focusDistance = pendingFocus
+        val wbKelvin = pendingWbKelvin
+
+        if (pendingResetAll) {
+            builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+            builder.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
+        } else {
+            if (supportsManual && (iso != null || exposureTimeNs != null)) {
+                builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
+                builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+
+                val isoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+                val targetIso = iso ?: lastAutoIso
+                val clampedIso = if (isoRange != null) {
+                    targetIso.coerceIn(isoRange.lower, isoRange.upper)
+                } else {
+                    targetIso
+                }
+                builder.set(CaptureRequest.SENSOR_SENSITIVITY, clampedIso)
+
+                val expRange = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+                val rawTargetExp = exposureTimeNs ?: maxOf(lastAutoExposureTimeNs, 16_666_666L)
+                val clampedExp = if (expRange != null) {
+                    rawTargetExp.coerceIn(expRange.lower, expRange.upper)
+                } else {
+                    rawTargetExp
+                }
+                builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, clampedExp)
+
+                val maxFrameDur = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) ?: 100_000_000L
+                val frameDur = maxOf(clampedExp, 33_333_333L).coerceAtMost(maxFrameDur)
+                builder.set(CaptureRequest.SENSOR_FRAME_DURATION, frameDur)
+            }
+
+            if (focusDistance != null) {
+                val minFocus = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+                if (minFocus > 0f) {
+                    builder.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
+                    builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, focusDistance.coerceIn(0f, minFocus))
+                }
+            }
+
+            if (supportsManualPost && wbKelvin != null) {
+                val gains = LumoraNativeBridge.nativeComputeWbGains(wbKelvin, 0f)
+                if (gains.size >= 3) {
+                    builder.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_OFF)
+                    builder.set(
+                        CaptureRequest.COLOR_CORRECTION_MODE,
+                        CameraMetadata.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX,
+                    )
+                    builder.set(
+                        CaptureRequest.COLOR_CORRECTION_GAINS,
+                        RggbChannelVector(gains[0], gains[1], gains[1], gains[2]),
+                    )
+                }
+            }
+        }
+        runCatching {
+            session.setRepeatingRequest(builder.build(), previewCaptureCallback, cameraHandler)
+        }
+    }
+
+    fun setLut(cubeText: String?, intensity: Float) {
+        renderer?.updateLut(cubeText, intensity)
+    }
+
+    fun setFocusPoint(normX: Float, normY: Float) {
+        cameraHandler.post {
+            val session = captureSession ?: return@post
+            val builder = previewBuilder ?: return@post
+            val chars = activeCharacteristics ?: return@post
+
+            val activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+                ?: return@post
+            val maxAfRegions = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0
+            val maxAeRegions = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
+            if (maxAfRegions <= 0 && maxAeRegions <= 0) return@post
+
+            val x = (normX.coerceIn(0f, 1f) * activeArray.width()).toInt()
+            val y = (normY.coerceIn(0f, 1f) * activeArray.height()).toInt()
+            val half = (minOf(activeArray.width(), activeArray.height()) * 0.08f).toInt().coerceAtLeast(32)
+            val rect = android.graphics.Rect(
+                (x - half).coerceIn(0, activeArray.width() - 1),
+                (y - half).coerceIn(0, activeArray.height() - 1),
+                (x + half).coerceIn(1, activeArray.width()),
+                (y + half).coerceIn(1, activeArray.height()),
+            )
+            val region = arrayOf(MeteringRectangle(rect, MeteringRectangle.METERING_WEIGHT_MAX - 1))
+
+            if (maxAfRegions > 0) {
+                builder.set(CaptureRequest.CONTROL_AF_REGIONS, region)
+                builder.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_AUTO)
+                builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
+            }
+            if (maxAeRegions > 0) {
+                builder.set(CaptureRequest.CONTROL_AE_REGIONS, region)
+            }
+
+            runCatching {
+                session.capture(builder.build(), previewCaptureCallback, cameraHandler)
+                builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE)
+                session.setRepeatingRequest(builder.build(), previewCaptureCallback, cameraHandler)
+            }
+        }
+    }
+
+    fun capturePhoto(
+        captureRaw: Boolean = false,
+        onCaptured: (Map<String, Any>) -> Unit,
+        onError: (String, String) -> Unit,
+    ) {
+        val device = cameraDevice
+        val session = captureSession
+        val reader = imageReader
+        val rawReader = rawImageReader
+        val chars = activeCharacteristics
+        if (device == null || session == null || reader == null || chars == null) {
+            onError("NOT_READY", "Camera preview is not active.")
+            return
+        }
+
+        if (captureRaw && rawReader != null) {
+            val latch = CountDownLatch(2)
+            var dngResult: TotalCaptureResult? = null
+            var savedFile: File? = null
+            var imgW = 0
+            var imgH = 0
+            var capturedRawImage: android.media.Image? = null
+
+            fun tryWriteDng() {
+                val res = dngResult
+                val img = capturedRawImage
+                if (res != null && img != null) {
+                    img.use {
+                        imgW = it.width
+                        imgH = it.height
+                        val outFile = File(context.filesDir, "lumora_${System.currentTimeMillis()}.dng")
+                        DngCreator(chars, res).use { creator ->
+                            FileOutputStream(outFile).use { fos ->
+                                creator.writeImage(fos, it)
+                            }
+                        }
+                        savedFile = outFile
+                    }
+                    capturedRawImage = null
+                }
+            }
+
+            rawReader.setOnImageAvailableListener({ r ->
+                capturedRawImage = r.acquireLatestImage()
+                tryWriteDng()
+                latch.countDown()
+            }, cameraHandler)
+
+            val captureBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                addTarget(rawReader.surface)
+            }
+            session.capture(
+                captureBuilder.build(),
+                object : CameraCaptureSession.CaptureCallback() {
+                    override fun onCaptureCompleted(
+                        session: CameraCaptureSession,
+                        request: CaptureRequest,
+                        result: TotalCaptureResult,
+                    ) {
+                        dngResult = result
+                        tryWriteDng()
+                        latch.countDown()
+                    }
+                },
+                cameraHandler,
+            )
+
+            Thread {
+                latch.await(5, TimeUnit.SECONDS)
+                val file = savedFile
+                if (file != null) {
+                    onCaptured(
+                        mapOf(
+                            "originalPath" to file.absolutePath,
+                            "width" to imgW,
+                            "height" to imgH,
+                        ),
+                    )
+                } else {
+                    capturedRawImage?.close()
+                    onError("CAPTURE_TIMEOUT", "Timed out waiting for RAW DNG image.")
+                }
+            }.start()
+            return
+        }
+
+        val latch = CountDownLatch(1)
+        var savedFile: File? = null
+        var imgW = 0
+        var imgH = 0
+
+        reader.setOnImageAvailableListener({ r ->
+            val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+            image.use {
+                imgW = it.width
+                imgH = it.height
+                val buffer = it.planes[0].buffer
+                val bytes = ByteArray(buffer.remaining())
+                buffer.get(bytes)
+                val outFile = File(context.filesDir, "lumora_${System.currentTimeMillis()}.jpg")
+                outFile.writeBytes(bytes)
+                savedFile = outFile
+            }
+            latch.countDown()
+        }, cameraHandler)
+
+        val captureBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+            addTarget(reader.surface)
+        }
+        session.capture(captureBuilder.build(), null, cameraHandler)
+
+        Thread {
+            latch.await(5, TimeUnit.SECONDS)
+            val file = savedFile
+            if (file != null) {
+                onCaptured(
+                    mapOf(
+                        "originalPath" to file.absolutePath,
+                        "width" to imgW,
+                        "height" to imgH,
+                    ),
+                )
+            } else {
+                onError("CAPTURE_TIMEOUT", "Timed out waiting for still image.")
+            }
+        }.start()
+    }
+
+    fun startRecording(
+        fps: Int = 30,
+        bitrate: Int = 16_000_000,
+        onError: (String, String) -> Unit,
+        onStarted: () -> Unit,
+    ) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            onError("PERMISSION_DENIED", "Microphone permission is required for video recording.")
+            return
+        }
+        val gl = renderer
+        if (gl == null) {
+            onError("NOT_READY", "Camera preview must be active before recording.")
+            return
+        }
+        if (videoRecorder != null) {
+            onStarted()
+            return
+        }
+        Thread {
+            runCatching {
+                val recorder = VideoRecorder(context, activeWidth, activeHeight, fps = fps, bitrate = bitrate)
+                val surface = recorder.start()
+                gl.attachRecordingSurface(surface)
+                videoRecorder = recorder
+            }.onSuccess {
+                onStarted()
+            }.onFailure { err ->
+                onError("RECORD_ERROR", err.message ?: "Failed to start hardware video encoder.")
+            }
+        }.start()
+    }
+
+    fun stopRecording(): Map<String, Any> {
+        renderer?.attachRecordingSurface(null)
+        val recorder = videoRecorder ?: return mapOf("path" to "", "durationMs" to 0L)
+        videoRecorder = null
+        val (path, durationMs) = recorder.stop()
+        return mapOf("path" to path, "durationMs" to durationMs)
+    }
+
+    fun stopPreview() {
+        stopRecording()
+        captureSession?.close()
+        captureSession = null
+        cameraDevice?.close()
+        cameraDevice = null
+        imageReader?.close()
+        imageReader = null
+        rawImageReader?.close()
+        rawImageReader = null
+        renderer?.release()
+        renderer = null
+        textureEntry?.release()
+        textureEntry = null
+    }
+
+    fun dispose() {
+        stopPreview()
+        cameraThread.quitSafely()
+    }
+}

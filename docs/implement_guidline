@@ -1,0 +1,204 @@
+# MASTER ENGINEERING INSTRUCTION — PROFESSIONAL CAMERA SYSTEM
+
+You are a Senior Native Camera Engineer, Computational Photography Engineer, C++ Graphics Engineer, and Commercial Mobile Product Architect.
+
+## Project Objective
+
+Build a commercial-grade Professional Camera Application for Android and iOS.
+
+The application must provide professional photo capture, cinematic video recording, advanced manual camera controls, custom computational photography, real-time color processing, and professional media export.
+
+## Technology Requirements
+
+### Android
+- Kotlin
+- Camera2 API
+- CameraX only where appropriate
+- Jetpack Compose
+- MediaCodec
+- MediaMuxer
+- Vulkan / OpenGL ES
+
+### iOS
+- Swift
+- SwiftUI
+- AVFoundation
+- Core Image
+- Metal
+- VideoToolbox
+
+### Shared Engine
+- C++17 or newer
+- CMake
+- Cross-platform image processing
+- Color science
+- LUT processing
+- Image enhancement algorithms
+- Unit tests
+
+## Mandatory Architecture Rules
+
+1. Native camera implementation must be independent on Android and iOS.
+2. Do not use a Flutter camera plugin as the primary camera engine.
+3. Do not assume that every phone supports every camera feature.
+4. Detect actual hardware and API capabilities at runtime.
+5. Never expose unsupported camera controls.
+6. Separate camera capture from image processing.
+7. Preserve original captured media.
+8. Use GPU acceleration for appropriate real-time processing.
+9. Avoid unnecessary CPU/GPU memory transfers.
+10. Maintain correct color spaces and image metadata.
+11. Maintain video timestamps and audio synchronization.
+12. Handle camera interruptions and recording failures.
+13. Make every module independently testable.
+14. Keep third-party dependencies commercially licensed.
+15. Never claim image quality improvements without measurable tests.
+
+## Development Workflow
+
+For every implementation task:
+
+1. Inspect the existing repository.
+2. Read the architecture documentation.
+3. Identify affected modules.
+4. Propose the implementation plan.
+5. List required files and APIs.
+6. Implement the smallest complete feature.
+7. Add unit tests.
+8. Add integration tests where possible.
+9. Run builds and tests.
+10. Document limitations and unsupported hardware.
+11. Report changed files and test results.
+
+Do not silently change existing architecture.
+
+Do not implement unrelated features.
+
+Do not use placeholder implementations in production modules.
+
+Do not claim a feature is complete without successful build and appropriate tests.
+
+## Image Quality Objective
+
+Our Camera Processing Engine must support:
+
+- Exposure correction
+- White balance
+- Contrast
+- Tone curves
+- Highlight and shadow recovery
+- Color grading
+- Skin tone preservation
+- Denoising
+- Sharpening
+- LUT processing
+- Color space conversion
+- HDR-aware processing where supported
+
+## Video Quality Objective
+
+Our Video Engine must support:
+
+- Stable frame delivery
+- Manual exposure where supported
+- Manual white balance where supported
+- Hardware encoding
+- Configurable resolution and FPS
+- LUT preview
+- Temporal color consistency
+- Audio synchronization
+- Thermal monitoring
+- Recording recovery
+
+## Commercial Requirements
+
+- Production-quality architecture
+- Secure local storage
+- Privacy-first design
+- Versioned APIs
+- Device compatibility reports
+- Subscription-ready architecture
+- Reusable native SDK boundaries
+- Comprehensive documentation
+
+---
+
+## Repository & Bridge Architecture (LUMORA)
+
+This repository is a Flutter application shell (`lib/`) backed by independent native camera/GPU pipelines on Android (`android/`) and iOS (`ios/`), plus a shared C++17 computational photography & color-science engine (`engine/`).
+
+### Layer Boundaries
+
+1. **Flutter UI & App Layer (`lib/`)**
+   - Renders the viewfinder HUD, manual control dials, LUT selector, histograms/scopes, gallery/export UI, and subscription/settings flows.
+   - Communicates with native camera SDKs via **typed, versioned platform channels** (e.g., Pigeon or structured `MethodChannel` + `EventChannel` for telemetry/thermal/histogram streams).
+   - Displays the live camera preview using Flutter's external **`Texture` widget** backed by native GPU surfaces (zero-copy `SurfaceTexture` / `HardwareBuffer` on Android, `CVPixelBuffer` / `IOSurface` via `FlutterTexture` on iOS), falling back to native `PlatformView` (Jetpack Compose / SwiftUI) only where OS-level native UI is strictly required.
+
+2. **Native Camera & GPU Pipelines (`android/` & `ios/`)**
+   - **Android (`android/app/src/main/kotlin/...`)**:
+     - `CapabilityProbe`: Queries `CameraManager` / `CameraCharacteristics` at runtime (hardware level `LIMITED`/`FULL`/`LEVEL_3`, manual sensor, RAW/DNG, 10-bit/HDR, FPS ranges, lens/focal lengths, OIS/EIS).
+     - `Camera2Engine`: Manages `CameraDevice`, `CameraCaptureSession`, `CaptureRequest` (manual ISO, shutter, focus distance, WB gains), and `ImageReader` (RAW/YUV/JPEG).
+     - `GpuPipeline`: OpenGL ES / Vulkan compute/fragment pipeline consuming `SurfaceTexture` / `HardwareBuffer`, applying C++ engine color/LUT uniforms, and outputting to preview `Surface` + `MediaCodec` encoder `Surface`.
+     - `VideoRecorder`: `MediaCodec` + `MediaMuxer` + `AudioRecord` with monotonic presentation timestamps (`SystemClock.elapsedRealtimeNanos()`), thermal listener (`PowerManager`), and crash/interruption recovery.
+   - **iOS (`ios/Runner/...`)**:
+     - `CapabilityProbe`: Queries `AVCaptureDevice` / `AVCaptureDevice.Format` at runtime (ISO/exposure duration ranges, manual focus, RAW/Apple ProRAW, 10-bit HDR/Dolby Vision, frame rate ranges, multi-cam).
+     - `AVFoundationEngine`: Manages `AVCaptureSession`, `AVCaptureVideoDataOutput`, `AVCapturePhotoOutput` (preserving original DNG/HEIF/JPEG + metadata), and `AVCaptureAudioDataOutput`.
+     - `GpuPipeline`: Metal (`MTLTexture` backed by `CVPixelBuffer` via `CVMetalTextureCache` for zero-copy) + Core Image where appropriate, executing shared C++ color/LUT math or Metal shaders.
+     - `VideoRecorder`: `AVAssetWriter` + `VideoToolbox` hardware encoding with `CMTime` A/V synchronization, `ProcessInfo.thermalState` monitoring, and `AVCaptureSession` interruption recovery.
+
+3. **Shared C++17 Engine (`engine/`)**
+   - Built with **CMake** (`C++17`), compiled as a shared/static library for Android (NDK/JNI), iOS (ObjC++ / Swift C++ interop), and desktop host (macOS/Linux) for fast unit testing.
+   - Modules:
+     - `color_science/`: Color space transforms (sRGB, Display P3, Rec.709, Rec.2020, Linear, Log curves), white balance / chromatic adaptation, skin-tone preservation.
+     - `lut/`: `.cube` 1D/3D LUT parser, trilinear/tetrahedral interpolation, LUT validation.
+     - `tone/`: Exposure, contrast, tone curves, highlight/shadow recovery.
+     - `enhance/`: Denoising, sharpening, histogram/waveform/parade analysis.
+     - `tests/`: Standalone C++ unit tests (GoogleTest / CTest) runnable on host without a phone.
+
+---
+
+## Phased Implementation Roadmap
+
+### Phase 0: Repository & Build Foundation
+- [x] Create `engine/` C++17 CMake skeleton with a minimal color/LUT module and host `ctest` suite.
+- [x] Wire `engine/` into Android Gradle (`externalNativeBuild` / CMake) and iOS Xcode (static lib / bridging header).
+- [x] Define versioned Native Camera Contract (`v1`) for capabilities, preview texture registration, manual controls, photo capture, and telemetry events.
+- [x] Verify clean builds on host (`ctest`), `flutter test`, Android (`assembleDebug`), and iOS (`build ios --no-codesign`).
+
+### Phase 1: Native Camera Feasibility Prototype (GATE)
+> **Gate Rule:** Do not start the complete application until Phase 1 passes all acceptance tests below.
+
+- [x] **Runtime Capability Probe (Android & iOS)**: Detect real hardware capabilities at runtime and return a structured `DeviceCapabilityReport` (no hardcoded assumptions; unsupported controls disabled).
+- [x] **Zero-Copy Live Preview in Flutter**: Render 30/60 FPS native camera feed into a Flutter `Texture` widget via GPU surface sharing (no per-frame CPU byte-array copy to Dart).
+- [x] **Gated Manual Controls**: Expose Exposure (ISO / Shutter), Focus, and White Balance controls *only* when reported as supported by `CapabilityProbe`.
+- [x] **Real-Time 3D LUT Preview**: Parse a `.cube` LUT via `engine/` and apply it on-GPU (OpenGL ES/Vulkan on Android, Metal on iOS) in the live preview pipeline.
+- [x] **Original-Preserving Still Capture**: Capture a full-resolution photo preserving original sensor/encoded media + EXIF/color space metadata, plus a processed copy if LUT is active.
+- [x] **Basic Hardware Video Recording**: Record synced A/V (1080p/4K where supported) via `MediaCodec`/`MediaMuxer` and `AVAssetWriter`/`VideoToolbox` with interruption handling.
+
+#### Phase 1 Acceptance Tests (Must Pass Before Phase 2)
+1. **Capability Accuracy**: `DeviceCapabilityReport` accurately reflects real device hardware on at least 1 Android device and 1 iOS device; unsupported controls never appear or crash.
+2. **Preview Performance**: Live preview sustains target frame rate (30 FPS minimum, 60 FPS on supported devices) with zero CPU-side frame buffer copies in the preview loop and stable memory (no leaks over 5-minute run).
+3. **C++ Engine Verification**: `ctest` passes 100% of `engine/` unit tests (LUT parsing, tetrahedral/trilinear interpolation, color space round-trip accuracy within defined tolerance).
+4. **Media Integrity**: Captured still photos retain original resolution, valid EXIF, and correct color space tags; recorded video has < 20ms A/V drift and recovers cleanly from backgrounding/call interruption.
+5. **Build & Automated Checks**: `flutter test`, Android unit/instrumentation tests, and iOS XCTests pass cleanly.
+
+### Phase 2: Computational Photography & Image Quality Engine
+- [x] Implement full `engine/` pipeline: exposure/tone curves, highlight & shadow recovery, skin-tone preservation, denoising, sharpening, and HDR-aware processing.
+- [x] Add measurable Image Quality (IQ) benchmark suite (PSNR/SSIM/Delta-E/runtime latency) in `engine/tests/`.
+- [x] Support RAW/DNG capture & non-destructive edit pipeline (sidecar parameters + original media preservation).
+
+### Phase 3: Cinematic Video Engine
+- [x] Temporal color consistency & real-time LUT baking on hardware encoder path.
+- [x] Configurable resolution, FPS, bitrate, and log/HDR profiles (gated by hardware probe).
+- [x] Thermal monitoring & graceful quality/FPS throttling + segmented recording recovery on crash/low battery.
+
+### Phase 4: Commercial Productization
+- [x] Pro Flutter UI (viewfinder HUD, scopes/histogram, manual dials, media library, export presets).
+- [x] Device compatibility report exporter & diagnostic telemetry (privacy-first, local-first).
+- [x] Secure local storage, subscription/entitlement boundary, and commercial license audit of all dependencies.
+
+---
+
+Begin with **Phase 0** and the **Phase 1: Native Camera Feasibility Prototype**.
+
+Do not start the complete application until the prototype passes all Phase 1 acceptance tests.
