@@ -5,26 +5,24 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'camera/camera_contract_v1.dart';
+import 'camera/lut_presets.dart';
 import 'commercial/entitlement_service.dart';
+import 'features/camera/mode_selector_sheet.dart';
+import 'features/filters/filters_screen.dart';
+import 'features/premium/premium_screen.dart';
+import 'features/splash/splash_screen.dart';
+import 'ui/lumora_theme.dart';
+import 'ui/widgets/focus_reticle.dart';
+import 'ui/widgets/media_sheet.dart';
+import 'ui/widgets/pro_wheel.dart';
+import 'ui/widgets/settings_screen.dart';
+import 'ui/widgets/shutter_button.dart';
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle.light);
   runApp(const LumoraApp());
 }
-
-const String _sampleWarmCinemaCube = '''
-TITLE "Lumora Warm Cinema 2x2"
-LUT_3D_SIZE 2
-DOMAIN_MIN 0.0 0.0 0.0
-DOMAIN_MAX 1.0 1.0 1.0
-0.02 0.01 0.00
-0.98 0.04 0.02
-0.04 0.94 0.03
-1.00 0.96 0.08
-0.02 0.04 0.88
-0.96 0.08 0.86
-0.05 0.90 0.88
-1.00 0.95 0.90
-''';
 
 class LumoraApp extends StatelessWidget {
   const LumoraApp({super.key, this.cameraClient});
@@ -36,19 +34,15 @@ class LumoraApp extends StatelessWidget {
     return MaterialApp(
       title: 'LUMORA',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData.dark(useMaterial3: true).copyWith(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFFE5A93C),
-          brightness: Brightness.dark,
-        ),
-        scaffoldBackgroundColor: const Color(0xFF0E0F12),
-      ),
+      theme: buildLumoraTheme(),
       home: LumoraHomePage(
         cameraClient: cameraClient ?? LumoraCameraClient(),
       ),
     );
   }
 }
+
+enum _CaptureMode { photo, video, pro }
 
 class LumoraHomePage extends StatefulWidget {
   const LumoraHomePage({super.key, required this.cameraClient});
@@ -59,24 +53,6 @@ class LumoraHomePage extends StatefulWidget {
   State<LumoraHomePage> createState() => _LumoraHomePageState();
 }
 
-enum _ProDial { iso, shutter, focus, wb }
-
-class _SessionMediaItem {
-  const _SessionMediaItem({
-    required this.path,
-    required this.title,
-    required this.isVideo,
-    this.originalPath,
-    this.histogram = const [],
-  });
-
-  final String path;
-  final String title;
-  final bool isVideo;
-  final String? originalPath;
-  final List<double> histogram;
-}
-
 class _LumoraHomePageState extends State<LumoraHomePage> {
   PlatformInfo? _platformInfo;
   PermissionStatus? _permissions;
@@ -84,36 +60,47 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
   PreviewSession? _preview;
   CameraCapability? _selectedCamera;
   String? _error;
-  String? _lastCaptureMessage;
-  String? _lastOriginalPhotoPath;
-  bool _loading = true;
+  bool _loading = false;
+  bool _showIntro = true;
+  bool _showProWheel = false;
+  bool _mockPreviewActive = false;
+  _CaptureMode _mode = _CaptureMode.photo;
   bool _isRecording = false;
   bool _showGrid = true;
   bool _captureRaw = false;
-  int _tabIndex = 0;
+  bool _torchOn = false;
 
-  final EntitlementService _entitlements = EntitlementService();
-  final List<_SessionMediaItem> _sessionMedia = [];
+  int _selectedVideoBitrate = 16000000;
+  int _selectedVideoFps = 30;
+  int _selectedLutIndex = 0;
+  double _lutIntensity = 1.0;
+  int _timerSeconds = 0;
+  int _countdownRemaining = 0;
+  int _recordingSeconds = 0;
+  Timer? _countdownTimer;
+  Timer? _recordingTicker;
 
   double? _isoValue;
   double _shutterNs = 16666666;
   double _focusValue = 0.0;
   double _wbKelvin = 5500.0;
-  _ProDial _activeDial = _ProDial.iso;
-  int _selectedVideoBitrate = 16000000;
-  int _selectedVideoFps = 30;
-  double _lutIntensity = 0.0;
-  bool _lutEnabled = false;
-  bool _torchOn = false;
   double _zoom = 1.0;
+
   Offset? _focusReticleNormalized;
+  bool _showFocusReticle = false;
   Timer? _focusReticleTimer;
+  String? _statusBanner;
+  Timer? _statusBannerTimer;
   DateTime _lastControlSentAt = DateTime.fromMillisecondsSinceEpoch(0);
+
   ThermalTelemetry _thermal = const ThermalTelemetry(
     level: 'nominal',
     isThrottlingRecommended: false,
   );
   StreamSubscription<ThermalTelemetry>? _telemetrySub;
+
+  final EntitlementService _entitlements = EntitlementService();
+  final List<SessionMediaItem> _sessionMedia = [];
 
   @override
   void initState() {
@@ -125,18 +112,26 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
       },
       onError: (_) {},
     );
-    _loadDiagnostics();
+  }
+
+  void _enterCameraFromIntro() {
+    HapticFeedback.selectionClick();
+    setState(() => _showIntro = false);
+    _initializeCamera();
   }
 
   @override
   void dispose() {
+    _countdownTimer?.cancel();
+    _recordingTicker?.cancel();
     _focusReticleTimer?.cancel();
+    _statusBannerTimer?.cancel();
     _telemetrySub?.cancel();
     widget.cameraClient.stopPreview();
     super.dispose();
   }
 
-  Future<void> _loadDiagnostics() async {
+  Future<void> _initializeCamera() async {
     setState(() {
       _loading = true;
       _error = null;
@@ -160,6 +155,9 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
         _isoValue = defaultCam?.isoRange?[0].toDouble();
         _loading = false;
       });
+      if (perms.allGranted && defaultCam != null) {
+        await _startPreviewFor(defaultCam);
+      }
     } on PlatformException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -176,31 +174,41 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
     }
   }
 
-  Future<void> _togglePreview() async {
-    final cam = _selectedCamera;
-    if (cam == null) return;
-
+  Future<void> _startPreviewFor(CameraCapability cam) async {
     try {
-      if (_preview != null) {
-        await widget.cameraClient.stopPreview();
-        if (!mounted) return;
-        setState(() => _preview = null);
-      } else {
-        final session = await widget.cameraClient.startPreview(
-          cameraId: cam.cameraId,
-        );
-        if (!mounted) return;
-        setState(() => _preview = session);
-      }
+      final session = await widget.cameraClient.startPreview(
+        cameraId: cam.cameraId,
+      );
+      if (!mounted) return;
+      setState(() => _preview = session);
     } on PlatformException catch (e) {
       if (!mounted) return;
       setState(() => _error = '${e.code}: ${e.message ?? 'Preview error'}');
+    } on MissingPluginException catch (e) {
+      if (!mounted) return;
+      setState(
+        () => _error =
+            'Native camera bridge unavailable. Please rebuild & reinstall the app (${e.message}).',
+      );
+    }
+  }
+
+  Future<void> _togglePreview() async {
+    final cam = _selectedCamera;
+    if (cam == null) return;
+    if (_preview != null) {
+      await widget.cameraClient.stopPreview();
+      if (!mounted) return;
+      setState(() => _preview = null);
+    } else {
+      await _startPreviewFor(cam);
     }
   }
 
   Future<void> _switchCamera() async {
     final cameras = _report?.cameras ?? const [];
     if (cameras.length < 2 || _selectedCamera == null) return;
+    HapticFeedback.selectionClick();
     final idx = cameras.indexWhere(
       (c) => c.cameraId == _selectedCamera!.cameraId,
     );
@@ -218,36 +226,70 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
       _isoValue = nextCam.isoRange?[0].toDouble();
     });
     if (wasPreviewing) {
-      await _togglePreview();
+      await _startPreviewFor(nextCam);
     }
   }
 
   Future<void> _toggleTorch() async {
     if (!(_selectedCamera?.flashSupported ?? false)) return;
+    HapticFeedback.selectionClick();
     final next = !_torchOn;
     await widget.cameraClient.setFlashMode(next ? 'torch' : 'off');
     if (!mounted) return;
     setState(() => _torchOn = next);
   }
 
-  Future<void> _cycleZoom() async {
-    final nextZoom = _zoom < 1.5 ? 2.0 : (_zoom < 2.5 ? 3.0 : 1.0);
-    await widget.cameraClient.setZoom(nextZoom);
+  Future<void> _setZoomLevel(double zoom) async {
+    HapticFeedback.selectionClick();
+    await widget.cameraClient.setZoom(zoom);
     if (!mounted) return;
-    setState(() => _zoom = nextZoom);
+    setState(() => _zoom = zoom);
   }
 
-  Future<void> _toggleLut(bool enabled) async {
+  Future<void> _selectLut(int index) async {
+    HapticFeedback.selectionClick();
+    final preset = lumoraLutPresets[index];
     setState(() {
-      _lutEnabled = enabled;
-      if (enabled && _lutIntensity == 0.0) {
-        _lutIntensity = 1.0;
-      }
+      _selectedLutIndex = index;
+      _lutIntensity = preset.cubeText == null ? 0.0 : 1.0;
     });
     await widget.cameraClient.setLut(
-      cubeText: enabled ? _sampleWarmCinemaCube : null,
-      intensity: enabled ? _lutIntensity : 0.0,
+      cubeText: preset.cubeText,
+      intensity: _lutIntensity,
     );
+  }
+
+  void _cycleTimer() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _timerSeconds = _timerSeconds == 0 ? 3 : (_timerSeconds == 3 ? 10 : 0);
+    });
+  }
+
+  Future<void> _onShutterPressed() async {
+    if (_mode == _CaptureMode.video) {
+      await _toggleRecording();
+      return;
+    }
+    if (_timerSeconds == 0) {
+      await _capturePhoto();
+      return;
+    }
+    _countdownTimer?.cancel();
+    setState(() => _countdownRemaining = _timerSeconds);
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_countdownRemaining <= 1) {
+        timer.cancel();
+        setState(() => _countdownRemaining = 0);
+        _capturePhoto();
+      } else {
+        setState(() => _countdownRemaining -= 1);
+      }
+    });
   }
 
   Future<void> _capturePhoto() async {
@@ -255,81 +297,82 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
     try {
       final photo = await widget.cameraClient.capturePhoto(captureRaw: useRaw);
       if (!mounted) return;
-      setState(() {
-        _lastOriginalPhotoPath = useRaw ? null : photo.originalPath;
-        _sessionMedia.insert(
-          0,
-          _SessionMediaItem(
-            path: photo.originalPath,
-            title: '${useRaw ? 'RAW DNG' : 'PHOTO'} (${photo.width}x${photo.height})',
-            isVideo: false,
-          ),
+      final item = SessionMediaItem(
+        path: photo.originalPath,
+        title:
+            '${useRaw ? 'RAW DNG' : 'PHOTO'} (${photo.width}x${photo.height})',
+        isVideo: false,
+      );
+      setState(() => _sessionMedia.insert(0, item));
+      if (!useRaw) {
+        unawaited(
+          widget.cameraClient
+              .saveToGallery(path: photo.originalPath, isVideo: false)
+              .catchError((_) => ''),
         );
-        _lastCaptureMessage =
-            'Saved ${useRaw ? 'RAW DNG' : 'original'} (${photo.width}x${photo.height}): ${photo.originalPath}';
-      });
+      }
+      _showToast(
+        'Saved ${useRaw ? 'RAW DNG' : 'Photo'} to Gallery (${photo.width}x${photo.height})',
+      );
     } on PlatformException catch (e) {
       if (!mounted) return;
-      setState(() => _error = '${e.code}: ${e.message ?? 'Capture error'}');
+      _showToast('Capture failed: ${e.message}');
     }
   }
 
-  Future<void> _enhanceLastPhoto() async {
-    final originalPath = _lastOriginalPhotoPath;
-    if (originalPath == null || originalPath.isEmpty) return;
+  Future<SessionMediaItem?> _enhanceWithRecipe(
+    String originalPath,
+    ImageEditRecipe recipe,
+    String? cubeText,
+  ) async {
     try {
       final processed = await widget.cameraClient.processPhoto(
         originalPath: originalPath,
-        recipe: ImageEditRecipe(
-          contrast: 0.15,
-          highlights: -0.25,
-          shadows: 0.25,
-          skinProtect: 0.75,
-          denoiseStrength: 0.35,
-          sharpenAmount: 0.25,
-          lutIntensity: _lutEnabled ? _lutIntensity : 0.0,
-        ),
-        cubeText: _lutEnabled ? _sampleWarmCinemaCube : null,
+        recipe: recipe,
+        cubeText: cubeText,
       );
-      if (!mounted) return;
-      setState(() {
-        _sessionMedia.insert(
-          0,
-          _SessionMediaItem(
-            path: processed.processedPath,
-            originalPath: processed.originalPath,
-            title: 'ENHANCED (${processed.width}x${processed.height})',
-            isVideo: false,
-            histogram: processed.histogram,
-          ),
-        );
-        _lastCaptureMessage =
-            'Enhanced (${processed.width}x${processed.height}): ${processed.processedPath}';
-      });
+      if (!mounted) return null;
+      final item = SessionMediaItem(
+        path: processed.processedPath,
+        originalPath: processed.originalPath,
+        title: 'ENHANCED (${processed.width}x${processed.height})',
+        isVideo: false,
+        histogram: processed.histogram,
+      );
+      setState(() => _sessionMedia.insert(0, item));
+      _showToast('Enhanced copy saved with sidecar recipe.');
+      return item;
     } on PlatformException catch (e) {
-      if (!mounted) return;
-      setState(() => _error = '${e.code}: ${e.message ?? 'Process error'}');
+      if (!mounted) return null;
+      _showToast('Enhance failed: ${e.message}');
+      return null;
     }
   }
 
   Future<void> _toggleRecording() async {
     try {
       if (_isRecording) {
+        _recordingTicker?.cancel();
         final video = await widget.cameraClient.stopRecording();
         if (!mounted) return;
+        final item = SessionMediaItem(
+          path: video.path,
+          title: 'VIDEO (${video.durationMs} ms)',
+          isVideo: true,
+        );
         setState(() {
           _isRecording = false;
-          _sessionMedia.insert(
-            0,
-            _SessionMediaItem(
-              path: video.path,
-              title: 'VIDEO (${video.durationMs} ms)',
-              isVideo: true,
-            ),
-          );
-          _lastCaptureMessage =
-              'Saved video (${video.durationMs} ms): ${video.path}';
+          _recordingSeconds = 0;
+          _sessionMedia.insert(0, item);
         });
+        if (video.path.isNotEmpty) {
+          unawaited(
+            widget.cameraClient
+                .saveToGallery(path: video.path, isVideo: true)
+                .catchError((_) => ''),
+          );
+        }
+        _showToast('Video saved to Gallery (${video.durationMs} ms)');
       } else {
         final config = VideoRecordingConfig(
           fps: _thermal.isThrottlingRecommended ? 24 : _selectedVideoFps,
@@ -339,14 +382,37 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
         );
         await widget.cameraClient.startRecording(config: config);
         if (!mounted) return;
-        setState(() => _isRecording = true);
+        setState(() {
+          _isRecording = true;
+          _recordingSeconds = 0;
+        });
+        _recordingTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+          if (!mounted) return;
+          setState(() => _recordingSeconds += 1);
+        });
       }
     } on PlatformException catch (e) {
+      _recordingTicker?.cancel();
       if (!mounted) return;
       setState(() {
         _isRecording = false;
-        _error = '${e.code}: ${e.message ?? 'Recording error'}';
+        _recordingSeconds = 0;
       });
+      _showToast('Recording error: ${e.message}');
+    }
+  }
+
+  Future<void> _saveMediaToGallery(SessionMediaItem item) async {
+    try {
+      await widget.cameraClient.saveToGallery(
+        path: item.path,
+        isVideo: item.isVideo,
+      );
+      if (!mounted) return;
+      _showToast('Saved to device Gallery.');
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      _showToast('Save failed: ${e.message}');
     }
   }
 
@@ -358,782 +424,860 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
     );
     await Clipboard.setData(ClipboardData(text: json));
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Device compatibility JSON copied to clipboard.'),
+    _showToast('Device compatibility JSON copied to clipboard.');
+  }
+
+  void _showToast(String message) {
+    _statusBannerTimer?.cancel();
+    setState(() => _statusBanner = message);
+    _statusBannerTimer = Timer(const Duration(milliseconds: 1800), () {
+      if (!mounted) return;
+      setState(() => _statusBanner = null);
+    });
+  }
+
+  void _onProWheelChanged({
+    double? iso,
+    double? shutterNs,
+    double? wbKelvin,
+    double? focusDiopters,
+  }) {
+    setState(() {
+      if (iso != null) _isoValue = iso;
+      if (shutterNs != null) _shutterNs = shutterNs;
+      if (wbKelvin != null) _wbKelvin = wbKelvin;
+      if (focusDiopters != null) _focusValue = focusDiopters;
+    });
+    final now = DateTime.now();
+    if (now.difference(_lastControlSentAt).inMilliseconds < 90) {
+      return;
+    }
+    _lastControlSentAt = now;
+    widget.cameraClient.setManualControls(
+      iso: iso?.round(),
+      exposureTimeNs: shutterNs?.round(),
+      focusDistanceDiopters: focusDiopters,
+      wbKelvin: wbKelvin,
+    );
+  }
+
+  void _openSettings() {
+    final cam = _selectedCamera;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => LumoraSettingsScreen(
+          gridEnabled: _showGrid,
+          captureRaw: _captureRaw,
+          supportsRaw: cam?.supportsRaw ?? false,
+          supports60Fps:
+              cam?.targetFpsRanges.any((r) => r[1] >= 60) ?? false,
+          selectedFps: _selectedVideoFps,
+          selectedBitrate: _selectedVideoBitrate,
+          entitlements: _entitlements,
+          platformInfo: _platformInfo,
+          report: _report,
+          onGridChanged: (v) => setState(() => _showGrid = v),
+          onRawChanged: (v) => setState(() => _captureRaw = v),
+          onVideoPresetChanged: (fps, bitrate) => setState(() {
+            _selectedVideoFps = fps;
+            _selectedVideoBitrate = bitrate;
+          }),
+          onEntitlementChanged: (tier) =>
+              setState(() => _entitlements.setTier(tier)),
+          onExportReport: _exportCompatibilityReport,
+        ),
       ),
     );
+  }
+
+  String _formatRecordingTime(int seconds) {
+    final mins = (seconds ~/ 60).toString().padLeft(2, '0');
+    final secs = (seconds % 60).toString().padLeft(2, '0');
+    return '00:$mins:$secs';
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('LUMORA — Pro Camera'),
-        actions: [
-          IconButton(
-            onPressed: _platformInfo == null ? null : _exportCompatibilityReport,
-            icon: const Icon(Icons.ios_share),
-            tooltip: 'Export Compatibility Report',
-          ),
-          IconButton(
-            onPressed: _loading ? null : _loadDiagnostics,
-            icon: const Icon(Icons.refresh),
-            tooltip: 'Re-probe hardware',
-          ),
-        ],
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _tabIndex,
-        onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.memory_outlined),
-            label: 'Hardware Probe',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.camera_outlined),
-            label: 'Viewfinder',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.photo_library_outlined),
-            label: 'Media',
-          ),
-        ],
-      ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Text(
-                      _error!,
-                      style: const TextStyle(color: Colors.redAccent),
-                      textAlign: TextAlign.center,
+      backgroundColor: LumoraColors.obsidian,
+      body: SafeArea(
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 350),
+          child: _showIntro
+              ? LumoraSplashView(onEnterCamera: _enterCameraFromIntro)
+              : _loading
+                  ? const Center(
+                      child: CircularProgressIndicator(
+                        color: LumoraColors.gold,
+                      ),
+                    )
+                  : _error != null
+                ? Center(
+                    child: Container(
+                      margin: const EdgeInsets.all(24),
+                      padding: const EdgeInsets.all(24),
+                      decoration: BoxDecoration(
+                        color: LumoraColors.surface,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: LumoraColors.hairline),
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.videocam_off_outlined,
+                            color: LumoraColors.textSecondary,
+                            size: 40,
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            _error!,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              color: LumoraColors.textSecondary,
+                            ),
+                            textAlign: TextAlign.center,
+                          ),
+                          const SizedBox(height: 18),
+                          FilledButton(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: LumoraColors.accentBlue,
+                              foregroundColor: LumoraColors.textPrimary,
+                            ),
+                            onPressed: _initializeCamera,
+                            child: const Text('Retry'),
+                          ),
+                          const SizedBox(height: 8),
+                          TextButton(
+                            onPressed: () {
+                              setState(() {
+                                _error = null;
+                                _mockPreviewActive = true;
+                                _selectedCamera ??= const CameraCapability(
+                                  cameraId: 'mock_0',
+                                  facing: 'back',
+                                  hardwareLevel: 'level_3',
+                                  supportsManualSensor: true,
+                                  supportsManualPostProcessing: true,
+                                  supportsRaw: true,
+                                  supportsLogicalMultiCamera: false,
+                                  flashSupported: true,
+                                  isoRange: [50, 3200],
+                                  exposureTimeRangeNs: [1000000, 66666666],
+                                  minimumFocusDistanceDiopters: 10.0,
+                                  targetFpsRanges: [
+                                    [30, 30],
+                                    [60, 60],
+                                  ],
+                                );
+                                _preview = const PreviewSession(
+                                  textureId: -1,
+                                  width: 1080,
+                                  height: 1920,
+                                );
+                              });
+                            },
+                            child: const Text('Open UI Prototype Preview'),
+                          ),
+                        ],
+                      ),
                     ),
+                  )
+                : Column(
+                    children: [
+                      _buildTopHudBar(),
+                      if (_permissions != null && !_permissions!.allGranted)
+                        _buildPermissionBanner(),
+                      Expanded(child: _buildViewfinderStage()),
+                      _buildBottomControlDeck(),
+                    ],
                   ),
-                )
-              : _tabIndex == 0
-                  ? _buildProbeTab(context)
-                  : _tabIndex == 1
-                      ? _buildViewfinderTab(context)
-                      : _buildMediaTab(context),
+        ),
+      ),
     );
   }
 
-  Widget _buildProbeTab(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        if (_platformInfo != null)
-          Card(
-            child: ListTile(
-              title: Text(
-                'Engine v${_platformInfo!.engineVersion} • Contract v${_platformInfo!.contractVersion}',
-              ),
-              subtitle: Text(
-                '${_platformInfo!.platform.toUpperCase()} — ${_platformInfo!.osVersion}',
-              ),
+  Widget _buildTopHudBar() {
+    final cam = _selectedCamera;
+    final isPro = _entitlements.currentTier == LumoraTier.proStudio;
+    final thermalColor = _thermal.isThrottlingRecommended
+        ? LumoraColors.crimson
+        : LumoraColors.emerald;
+
+    const compactConstraints = BoxConstraints(minWidth: 36, minHeight: 36);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: Row(
+        children: [
+          const Text(
+            'LUMORA',
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 2.2,
+              color: LumoraColors.textPrimary,
             ),
           ),
-        const SizedBox(height: 12),
-        if (_report != null) ...[
-          Text(
-            'Detected Cameras (${_report!.cameras.length}) — ${_report!.deviceModel}',
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
-          const SizedBox(height: 8),
-          for (final cam in _report!.cameras)
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Camera ${cam.cameraId} (${cam.facing.toUpperCase()}) • ${cam.hardwareLevel}',
-                      style: Theme.of(context).textTheme.titleSmall,
-                    ),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      children: [
-                        if (cam.supportsManualSensor)
-                          const Chip(label: Text('Manual Sensor')),
-                        if (cam.supportsManualPostProcessing)
-                          const Chip(label: Text('Manual WB')),
-                        if (cam.supportsRaw) const Chip(label: Text('RAW')),
-                        if (cam.supportsLogicalMultiCamera)
-                          const Chip(label: Text('Multi-Cam')),
-                        if (cam.flashSupported)
-                          const Chip(label: Text('Flash')),
-                      ],
-                    ),
-                    if (cam.isoRange != null)
-                      Text('ISO: ${cam.isoRange![0]} – ${cam.isoRange![1]}'),
-                    if (cam.exposureTimeRangeNs != null)
-                      Text(
-                        'Exposure (ns): ${cam.exposureTimeRangeNs![0]} – ${cam.exposureTimeRangeNs![1]}',
-                      ),
-                  ],
+          const SizedBox(width: 6),
+          GestureDetector(
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => LumoraPremiumScreen(
+                  entitlements: _entitlements,
+                  onTierChanged: (tier) =>
+                      setState(() => _entitlements.setTier(tier)),
                 ),
               ),
             ),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color:
+                    isPro ? LumoraColors.goldSoft : LumoraColors.surfaceElevated,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: isPro ? LumoraColors.gold : LumoraColors.hairline,
+                ),
+              ),
+              child: Text(
+                isPro ? 'PRO' : 'FREE',
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  color: isPro ? LumoraColors.gold : LumoraColors.textSecondary,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(
+              color: thermalColor,
+              shape: BoxShape.circle,
+            ),
+          ),
+          const Spacer(),
+          if (cam != null && cam.flashSupported)
+            IconButton(
+              constraints: compactConstraints,
+              padding: const EdgeInsets.all(6),
+              onPressed: _toggleTorch,
+              icon: Icon(
+                _torchOn ? Icons.flash_on_rounded : Icons.flash_off_rounded,
+                color: _torchOn ? LumoraColors.gold : LumoraColors.textPrimary,
+                size: 20,
+              ),
+              tooltip: 'Toggle Torch',
+            ),
+          IconButton(
+            constraints: compactConstraints,
+            padding: const EdgeInsets.all(6),
+            onPressed: _preview == null ? null : _cycleTimer,
+            icon: Badge(
+              isLabelVisible: _timerSeconds > 0,
+              label: Text('${_timerSeconds}s'),
+              backgroundColor: LumoraColors.gold,
+              textColor: LumoraColors.obsidian,
+              child: const Icon(Icons.timer_outlined, size: 20),
+            ),
+            tooltip: 'Self-Timer',
+          ),
+          if (cam != null)
+            IconButton(
+              constraints: compactConstraints,
+              padding: const EdgeInsets.all(6),
+              onPressed: _preview == null
+                  ? null
+                  : () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _showProWheel = !_showProWheel);
+                    },
+              icon: Icon(
+                Icons.tune_rounded,
+                size: 20,
+                color: _showProWheel
+                    ? LumoraColors.gold
+                    : LumoraColors.textPrimary,
+              ),
+              tooltip: 'Pro Controls',
+            ),
+          IconButton(
+            constraints: compactConstraints,
+            padding: const EdgeInsets.all(6),
+            onPressed: _openSettings,
+            icon: const Icon(Icons.settings_outlined, size: 20),
+            tooltip: 'Settings',
+          ),
         ],
-      ],
+      ),
     );
   }
 
-  Widget _buildViewfinderTab(BuildContext context) {
+  Widget _buildPermissionBanner() {
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: LumoraColors.surfaceElevated,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: LumoraColors.gold),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.videocam_off, color: LumoraColors.gold, size: 20),
+          const SizedBox(width: 10),
+          const Expanded(
+            child: Text(
+              'Camera & Microphone access required.',
+              style: TextStyle(fontSize: 12),
+            ),
+          ),
+          TextButton(
+            onPressed: _initializeCamera,
+            child: const Text('Grant'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildViewfinderStage() {
     final cam = _selectedCamera;
     if (cam == null) {
       return const Center(child: Text('No camera hardware detected.'));
     }
 
-    return Column(
-      children: [
-        if (_permissions != null && !_permissions!.allGranted)
-          MaterialBanner(
-            content: const Text(
-              'Camera & Microphone permissions are required for live preview and video.',
-            ),
-            actions: [
-              TextButton(
-                onPressed: _loadDiagnostics,
-                child: const Text('Grant Permissions'),
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 6),
+      decoration: BoxDecoration(
+        color: Colors.black,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: LumoraColors.hairline),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: _preview == null
+          ? Center(
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: LumoraColors.accentBlue,
+                  foregroundColor: LumoraColors.textPrimary,
+                ),
+                onPressed: _togglePreview,
+                icon: const Icon(Icons.videocam_rounded),
+                label: Text('Start Preview (${cam.facing.toUpperCase()})'),
               ),
-            ],
-          ),
-        Expanded(
-          child: Container(
-            color: Colors.black,
-            width: double.infinity,
-            child: _preview == null
-                ? Center(
-                    child: FilledButton.icon(
-                      onPressed: _togglePreview,
-                      icon: const Icon(Icons.videocam),
-                      label: Text('Start Preview (${cam.facing.toUpperCase()})'),
-                    ),
-                  )
-                : Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      Center(
-                        child: AspectRatio(
-                          aspectRatio: _preview!.width / _preview!.height,
-                          child: LayoutBuilder(
-                            builder: (context, constraints) {
-                              return GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTapDown: (details) {
-                                  final nx = (details.localPosition.dx /
-                                          constraints.maxWidth)
-                                      .clamp(0.0, 1.0);
-                                  final ny = (details.localPosition.dy /
-                                          constraints.maxHeight)
-                                      .clamp(0.0, 1.0);
-                                  widget.cameraClient.setFocusPoint(
-                                    x: nx,
-                                    y: ny,
-                                  );
-                                  _focusReticleTimer?.cancel();
-                                  setState(
-                                    () => _focusReticleNormalized =
-                                        Offset(nx, ny),
-                                  );
-                                  _focusReticleTimer = Timer(
-                                    const Duration(milliseconds: 1200),
-                                    () {
-                                      if (!mounted) return;
-                                      setState(
-                                        () => _focusReticleNormalized = null,
-                                      );
-                                    },
-                                  );
-                                },
-                                child: Stack(
-                                  fit: StackFit.expand,
-                                  children: [
-                                    Texture(textureId: _preview!.textureId),
-                                    if (_showGrid)
-                                      IgnorePointer(
-                                        child: CustomPaint(
-                                          painter: _RuleOfThirdsPainter(),
-                                        ),
+            )
+          : Stack(
+              fit: StackFit.expand,
+              children: [
+                Center(
+                  child: AspectRatio(
+                    aspectRatio: _preview!.width / _preview!.height,
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        return GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTapDown: (details) {
+                            HapticFeedback.selectionClick();
+                            final nx = (details.localPosition.dx /
+                                    constraints.maxWidth)
+                                .clamp(0.0, 1.0);
+                            final ny = (details.localPosition.dy /
+                                    constraints.maxHeight)
+                                .clamp(0.0, 1.0);
+                            widget.cameraClient.setFocusPoint(x: nx, y: ny);
+                            _focusReticleTimer?.cancel();
+                            setState(() {
+                              _focusReticleNormalized = Offset(nx, ny);
+                              _showFocusReticle = true;
+                            });
+                            _focusReticleTimer = Timer(
+                              const Duration(milliseconds: 1200),
+                              () {
+                                if (!mounted) return;
+                                setState(() => _showFocusReticle = false);
+                              },
+                            );
+                          },
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              if (_mockPreviewActive)
+                                Container(
+                                  decoration: const BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                      colors: [
+                                        Color(0xFF1A2236),
+                                        Color(0xFF0D111A),
+                                      ],
+                                    ),
+                                  ),
+                                  child: const Center(
+                                    child: Text(
+                                      'LUMORA UI PROTOTYPE PREVIEW',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        letterSpacing: 2.0,
+                                        color: LumoraColors.textSecondary,
                                       ),
-                                    if (_focusReticleNormalized != null)
-                                      Positioned(
-                                        left:
-                                            _focusReticleNormalized!.dx *
-                                                constraints.maxWidth -
-                                            24,
-                                        top:
-                                            _focusReticleNormalized!.dy *
-                                                constraints.maxHeight -
-                                            24,
-                                        child: IgnorePointer(
-                                          child: Container(
-                                            width: 48,
-                                            height: 48,
-                                            decoration: BoxDecoration(
-                                              border: Border.all(
-                                                color: const Color(0xFFE5A93C),
-                                                width: 2,
-                                              ),
-                                              borderRadius:
-                                                  BorderRadius.circular(24),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                  ],
+                                    ),
+                                  ),
+                                )
+                              else
+                                Texture(textureId: _preview!.textureId),
+                              if (_showGrid)
+                                IgnorePointer(
+                                  child: CustomPaint(
+                                    painter: _RuleOfThirdsPainter(),
+                                  ),
                                 ),
-                              );
-                            },
+                              if (_focusReticleNormalized != null)
+                                Positioned(
+                                  left:
+                                      _focusReticleNormalized!.dx *
+                                          constraints.maxWidth -
+                                      28,
+                                  top:
+                                      _focusReticleNormalized!.dy *
+                                          constraints.maxHeight -
+                                      28,
+                                  child: IgnorePointer(
+                                    child: FocusReticle(
+                                      visible: _showFocusReticle,
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+                if (_isRecording)
+                  Positioned(
+                    top: 14,
+                    left: 0,
+                    right: 0,
+                    child: Center(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 4,
                         ),
-                      ),
-                      Positioned(
-                        top: 12,
-                        left: 12,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: _thermal.isThrottlingRecommended
-                                    ? Colors.redAccent.withValues(alpha: 0.85)
-                                    : Colors.black54,
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: Text(
-                                'Thermal: ${_thermal.level.toUpperCase()} • ${_preview!.width}x${_preview!.height}',
-                                style: const TextStyle(fontSize: 12),
-                              ),
-                            ),
-                          ],
+                        decoration: BoxDecoration(
+                          color: Colors.black87,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: LumoraColors.crimson),
                         ),
-                      ),
-                      Positioned(
-                        top: 12,
-                        right: 12,
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            if (cam.flashSupported) ...[
-                              IconButton.filledTonal(
-                                onPressed: _toggleTorch,
-                                icon: Icon(
-                                  _torchOn ? Icons.flash_on : Icons.flash_off,
-                                ),
-                                tooltip: 'Toggle Torch',
-                              ),
-                              const SizedBox(width: 6),
-                            ],
-                            ActionChip(
-                              label: Text('${_zoom.toStringAsFixed(1)}x'),
-                              onPressed: _cycleZoom,
+                            const Icon(
+                              Icons.fiber_manual_record,
+                              color: LumoraColors.crimson,
+                              size: 11,
                             ),
                             const SizedBox(width: 6),
-                            if ((_report?.cameras.length ?? 0) > 1) ...[
-                              IconButton.filledTonal(
-                                onPressed: _isRecording ? null : _switchCamera,
-                                icon: const Icon(Icons.cameraswitch),
-                                tooltip: 'Switch Camera',
+                            Text(
+                              _formatRecordingTime(_recordingSeconds),
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                fontFeatures: [FontFeature.tabularFigures()],
                               ),
-                              const SizedBox(width: 6),
-                            ],
-                            IconButton.filledTonal(
-                              onPressed: () =>
-                                  setState(() => _showGrid = !_showGrid),
-                              icon: Icon(
-                                _showGrid ? Icons.grid_on : Icons.grid_off,
-                              ),
-                              tooltip: 'Toggle Grid',
-                            ),
-                            const SizedBox(width: 6),
-                            IconButton.filledTonal(
-                              onPressed: _togglePreview,
-                              icon: const Icon(Icons.stop),
-                              tooltip: 'Stop Preview',
                             ),
                           ],
                         ),
                       ),
-                    ],
+                    ),
                   ),
-          ),
-        ),
-        if (_lastCaptureMessage != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-            child: Text(
-              _lastCaptureMessage!,
-              style: Theme.of(context).textTheme.bodySmall,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            children: [
-              SizedBox(
-                width: double.infinity,
-                child: Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Text('3D LUT'),
-                        Switch(
-                          value: _lutEnabled,
-                          onChanged: (_preview == null ||
-                                  !_entitlements.isFeatureEnabled(
-                                    LumoraFeature.cubeLut3d,
-                                  ))
-                              ? null
-                              : _toggleLut,
-                        ),
-                        if (cam.supportsRaw) ...[
-                          const SizedBox(width: 6),
-                          FilterChip(
-                            label: const Text('RAW'),
-                            selected: _captureRaw,
-                            onSelected: _preview == null
-                                ? null
-                                : (v) => setState(() => _captureRaw = v),
-                          ),
-                        ],
-                        const SizedBox(width: 4),
-                        DropdownButton<String>(
-                          value: '${_selectedVideoFps}_$_selectedVideoBitrate',
-                          isDense: true,
-                          underline: const SizedBox.shrink(),
-                          items: [
-                            const DropdownMenuItem(
-                              value: '30_16000000',
-                              child: Text('30fps • 16M'),
-                            ),
-                            const DropdownMenuItem(
-                              value: '30_24000000',
-                              child: Text('30fps • 24M'),
-                            ),
-                            if (cam.targetFpsRanges.any((r) => r[1] >= 60))
-                              const DropdownMenuItem(
-                                value: '60_24000000',
-                                child: Text('60fps • 24M'),
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 200),
+                  child: _statusBanner != null
+                      ? Align(
+                          key: ValueKey<String>(_statusBanner!),
+                          alignment: Alignment.topCenter,
+                          child: IgnorePointer(
+                            child: Container(
+                              margin: const EdgeInsets.only(top: 12),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 6,
                               ),
-                          ],
-                          onChanged: _isRecording
-                              ? null
-                              : (val) {
-                                  if (val == null) return;
-                                  final parts = val.split('_');
-                                  setState(() {
-                                    _selectedVideoFps = int.parse(parts[0]);
-                                    _selectedVideoBitrate = int.parse(parts[1]);
-                                  });
+                              decoration: BoxDecoration(
+                                color: Colors.black87,
+                                borderRadius: BorderRadius.circular(18),
+                                border: Border.all(color: LumoraColors.gold),
+                              ),
+                              child: Text(
+                                _statusBanner!,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: LumoraColors.textPrimary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 220),
+                  child: _countdownRemaining > 0
+                      ? Center(
+                          key: ValueKey<int>(_countdownRemaining),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 28,
+                              vertical: 14,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black54,
+                              borderRadius: BorderRadius.circular(28),
+                              border: Border.all(color: LumoraColors.gold),
+                            ),
+                            child: Text(
+                              '$_countdownRemaining',
+                              style: const TextStyle(
+                                fontSize: 52,
+                                fontWeight: FontWeight.w700,
+                                color: LumoraColors.gold,
+                              ),
+                            ),
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+                Positioned(
+                  bottom: 12,
+                  left: 0,
+                  right: 0,
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black54,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: LumoraColors.hairline),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (final z in const [1.0, 2.0, 3.0])
+                            GestureDetector(
+                              onTap: () => _setZoomLevel(z),
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 160),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: (_zoom - z).abs() < 0.1
+                                      ? LumoraColors.gold
+                                      : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: Text(
+                                  '${z.toInt()}x',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: (_zoom - z).abs() < 0.1
+                                        ? LumoraColors.obsidian
+                                        : LumoraColors.textPrimary,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
+
+  Widget _buildBottomControlDeck() {
+    final cam = _selectedCamera;
+    final lastItem = _sessionMedia.isNotEmpty ? _sessionMedia.first : null;
+    final lastThumbFile = (lastItem != null &&
+            !lastItem.isVideo &&
+            !lastItem.path.endsWith('.dng'))
+        ? File(lastItem.path)
+        : null;
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      color: LumoraColors.obsidian,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (_showProWheel && cam != null)
+            LumoraProWheel(
+              camera: cam,
+              previewActive: _preview != null,
+              iso: _isoValue ?? (cam.isoRange?[0].toDouble() ?? 100),
+              shutterNs: _shutterNs,
+              wbKelvin: _wbKelvin,
+              focusDiopters: _focusValue,
+              onChanged: _onProWheelChanged,
+              onResetAuto: () {
+                HapticFeedback.selectionClick();
+                widget.cameraClient.setManualControls(resetAll: true);
+              },
+            ),
+          if (_entitlements.isFeatureEnabled(LumoraFeature.cubeLut3d))
+            Row(
+              children: [
+                Expanded(
+                  child: SizedBox(
+                    height: 30,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: lumoraLutPresets.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: 8),
+                      itemBuilder: (context, i) {
+                        final selected = _selectedLutIndex == i;
+                        return GestureDetector(
+                          onTap:
+                              _preview == null ? null : () => _selectLut(i),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 160),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: selected
+                                  ? LumoraColors.goldSoft
+                                  : LumoraColors.surface,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(
+                                color: selected
+                                    ? LumoraColors.gold
+                                    : LumoraColors.hairline,
+                              ),
+                            ),
+                            child: Text(
+                              lumoraLutPresets[i].name,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: selected
+                                    ? FontWeight.w600
+                                    : FontWeight.w400,
+                                color: selected
+                                    ? LumoraColors.gold
+                                    : LumoraColors.textSecondary,
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+                IconButton(
+                  constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                  padding: const EdgeInsets.all(4),
+                  onPressed: _preview == null
+                      ? null
+                      : () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => LumoraFiltersScreen(
+                                initialPresetIndex: _selectedLutIndex,
+                                initialIntensity: _lutIntensity,
+                                onApplyPreset: (idx, intensity) {
+                                  setState(() => _lutIntensity = intensity);
+                                  _selectLut(idx);
                                 },
-                        ),
-                      ],
-                    ),
-                    Wrap(
-                      spacing: 8,
-                      children: [
-                        FilledButton.icon(
-                          onPressed: _preview == null ? null : _capturePhoto,
-                          icon: const Icon(Icons.camera),
-                          label: const Text('Photo'),
-                        ),
-                        FilledButton.icon(
-                          onPressed: _preview == null ? null : _toggleRecording,
-                          style: _isRecording
-                              ? FilledButton.styleFrom(
-                                  backgroundColor: Colors.redAccent,
-                                )
-                              : null,
-                          icon: Icon(
-                            _isRecording
-                                ? Icons.stop
-                                : Icons.fiber_manual_record,
+                              ),
+                            ),
                           ),
-                          label: Text(_isRecording ? 'Stop' : 'Record'),
-                        ),
-                        if (_lastOriginalPhotoPath != null)
-                          OutlinedButton.icon(
-                            onPressed: _enhanceLastPhoto,
-                            icon: const Icon(Icons.auto_fix_high),
-                            label: const Text('Enhance'),
-                          ),
-                      ],
-                    ),
-                  ],
+                  icon: const Icon(Icons.auto_awesome_outlined, size: 18),
+                  tooltip: 'Cinematic Filters',
                 ),
-              ),
-              _buildProManualDials(cam),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  void _sendThrottledControl({
-    int? iso,
-    int? exposureTimeNs,
-    double? focusDistanceDiopters,
-    double? wbKelvin,
-    bool force = false,
-  }) {
-    final now = DateTime.now();
-    if (!force && now.difference(_lastControlSentAt).inMilliseconds < 90) {
-      return;
-    }
-    _lastControlSentAt = now;
-    widget.cameraClient.setManualControls(
-      iso: iso,
-      exposureTimeNs: exposureTimeNs,
-      focusDistanceDiopters: focusDistanceDiopters,
-      wbKelvin: wbKelvin,
-    );
-  }
-
-  Widget _buildProManualDials(CameraCapability cam) {
-    final supportsIso = cam.supportsManualSensor && cam.isoRange != null;
-    final supportsShutter =
-        cam.supportsManualSensor && cam.exposureTimeRangeNs != null;
-    final supportsFocus = (cam.minimumFocusDistanceDiopters ?? 0) > 0;
-    final supportsWb = cam.supportsManualPostProcessing;
-
-    if (!supportsIso && !supportsShutter && !supportsFocus && !supportsWb) {
-      return const SizedBox.shrink();
-    }
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const SizedBox(height: 6),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
+              ],
+            ),
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              if (supportsIso)
-                ChoiceChip(
-                  label: const Text('ISO'),
-                  selected: _activeDial == _ProDial.iso,
-                  onSelected: (_) => setState(() => _activeDial = _ProDial.iso),
-                ),
-              if (supportsShutter) ...[
-                const SizedBox(width: 6),
-                ChoiceChip(
-                  label: const Text('SHUTTER'),
-                  selected: _activeDial == _ProDial.shutter,
-                  onSelected: (_) =>
-                      setState(() => _activeDial = _ProDial.shutter),
-                ),
-              ],
-              if (supportsFocus) ...[
-                const SizedBox(width: 6),
-                ChoiceChip(
-                  label: const Text('FOCUS'),
-                  selected: _activeDial == _ProDial.focus,
-                  onSelected: (_) =>
-                      setState(() => _activeDial = _ProDial.focus),
-                ),
-              ],
-              if (supportsWb) ...[
-                const SizedBox(width: 6),
-                ChoiceChip(
-                  label: const Text('WB'),
-                  selected: _activeDial == _ProDial.wb,
-                  onSelected: (_) => setState(() => _activeDial = _ProDial.wb),
-                ),
-              ],
-              const SizedBox(width: 6),
-              ActionChip(
-                label: const Text('Auto'),
-                onPressed: _preview == null
+              _ModeTab(
+                label: 'Photo',
+                selected: _mode == _CaptureMode.photo,
+                onTap: _isRecording
                     ? null
-                    : () => widget.cameraClient.setManualControls(resetAll: true),
+                    : () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _mode = _CaptureMode.photo);
+                      },
+              ),
+              _ModeTab(
+                label: 'Video',
+                selected: _mode == _CaptureMode.video,
+                onTap: _isRecording
+                    ? null
+                    : () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _mode = _CaptureMode.video);
+                      },
+              ),
+              _ModeTab(
+                label: 'Pro',
+                selected: _mode == _CaptureMode.pro,
+                onTap: _isRecording
+                    ? null
+                    : () {
+                        HapticFeedback.selectionClick();
+                        setState(() {
+                          _mode = _CaptureMode.pro;
+                          _showProWheel = true;
+                        });
+                      },
+              ),
+              _ModeTab(
+                label: 'More',
+                selected: false,
+                onTap: _isRecording
+                    ? null
+                    : () => showModeSelectorSheet(
+                          context,
+                          activeMode: _mode == _CaptureMode.video
+                              ? LumoraCameraMode.video
+                              : (_mode == _CaptureMode.pro
+                                  ? LumoraCameraMode.pro
+                                  : LumoraCameraMode.photo),
+                          onSelectMode: (m) {
+                            setState(() {
+                              _mode = m == LumoraCameraMode.video
+                                  ? _CaptureMode.video
+                                  : (m == LumoraCameraMode.pro
+                                      ? _CaptureMode.pro
+                                      : _CaptureMode.photo);
+                            });
+                          },
+                        ),
               ),
             ],
           ),
-        ),
-        _buildActiveDialSlider(
-          cam,
-          supportsIso: supportsIso,
-          supportsShutter: supportsShutter,
-          supportsFocus: supportsFocus,
-          supportsWb: supportsWb,
-        ),
-      ],
-    );
-  }
-
-  Widget _buildActiveDialSlider(
-    CameraCapability cam, {
-    required bool supportsIso,
-    required bool supportsShutter,
-    required bool supportsFocus,
-    required bool supportsWb,
-  }) {
-    if (_activeDial == _ProDial.iso && supportsIso) {
-      final minIso = cam.isoRange![0].toDouble();
-      final maxIso = cam.isoRange![1].toDouble().clamp(minIso, 3200.0);
-      final val = (_isoValue ?? minIso).clamp(minIso, maxIso);
-      return Row(
-        children: [
-          const Text('ISO'),
-          Expanded(
-            child: Slider(
-              min: minIso,
-              max: maxIso,
-              value: val,
-              onChanged: _preview == null
-                  ? null
-                  : (v) {
-                      setState(() => _isoValue = v);
-                      _sendThrottledControl(iso: v.round());
-                    },
-              onChangeEnd: _preview == null
-                  ? null
-                  : (v) => _sendThrottledControl(iso: v.round(), force: true),
-            ),
-          ),
-          Text('${val.round()}'),
-        ],
-      );
-    }
-
-    if (_activeDial == _ProDial.shutter && supportsShutter) {
-      final minNs = cam.exposureTimeRangeNs![0].toDouble().clamp(1000000.0, 66666666.0);
-      final maxNs = cam.exposureTimeRangeNs![1].toDouble().clamp(minNs, 66666666.0);
-      final val = _shutterNs.clamp(minNs, maxNs);
-      final denom = (1000000000.0 / val).round();
-      return Row(
-        children: [
-          const Text('1/s'),
-          Expanded(
-            child: Slider(
-              min: minNs,
-              max: maxNs,
-              value: val,
-              onChanged: _preview == null
-                  ? null
-                  : (v) {
-                      setState(() => _shutterNs = v);
-                      _sendThrottledControl(exposureTimeNs: v.round());
-                    },
-              onChangeEnd: _preview == null
-                  ? null
-                  : (v) => _sendThrottledControl(
-                        exposureTimeNs: v.round(),
-                        force: true,
-                      ),
-            ),
-          ),
-          Text('1/$denom'),
-        ],
-      );
-    }
-
-    if (_activeDial == _ProDial.focus && supportsFocus) {
-      final maxD = cam.minimumFocusDistanceDiopters!;
-      final val = _focusValue.clamp(0.0, maxD);
-      return Row(
-        children: [
-          const Text('MF'),
-          Expanded(
-            child: Slider(
-              min: 0.0,
-              max: maxD,
-              value: val,
-              onChanged: _preview == null
-                  ? null
-                  : (v) {
-                      setState(() => _focusValue = v);
-                      _sendThrottledControl(focusDistanceDiopters: v);
-                    },
-              onChangeEnd: _preview == null
-                  ? null
-                  : (v) => _sendThrottledControl(
-                        focusDistanceDiopters: v,
-                        force: true,
-                      ),
-            ),
-          ),
-          Text(val.toStringAsFixed(1)),
-        ],
-      );
-    }
-
-    if (_activeDial == _ProDial.wb && supportsWb) {
-      final val = _wbKelvin.clamp(2800.0, 7500.0);
-      return Row(
-        children: [
-          const Text('WB'),
-          Expanded(
-            child: Slider(
-              min: 2800.0,
-              max: 7500.0,
-              value: val,
-              onChanged: _preview == null
-                  ? null
-                  : (v) {
-                      setState(() => _wbKelvin = v);
-                      _sendThrottledControl(wbKelvin: v);
-                    },
-              onChangeEnd: _preview == null
-                  ? null
-                  : (v) => _sendThrottledControl(wbKelvin: v, force: true),
-            ),
-          ),
-          Text('${val.round()}K'),
-        ],
-      );
-    }
-
-    return const SizedBox.shrink();
-  }
-
-  Future<void> _saveMediaToGallery(_SessionMediaItem item) async {
-    try {
-      await widget.cameraClient.saveToGallery(
-        path: item.path,
-        isVideo: item.isVideo,
-      );
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Saved to device Gallery.')),
-      );
-    } on PlatformException catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Save failed: ${e.message}')),
-      );
-    }
-  }
-
-  void _openPhotoViewer(_SessionMediaItem item) {
-    bool showOriginal = false;
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) {
-          final activePath = (showOriginal && item.originalPath != null)
-              ? item.originalPath!
-              : item.path;
-          final file = File(activePath);
-          return AlertDialog(
-            title: Text(showOriginal ? 'Original' : item.title),
-            content: SizedBox(
-              width: 320,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (file.existsSync())
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: Image.file(
-                        file,
-                        height: 280,
-                        fit: BoxFit.contain,
-                      ),
-                    )
-                  else
-                    Text(activePath),
-                  if (!showOriginal && item.histogram.isNotEmpty) ...[
-                    const SizedBox(height: 10),
-                    SizedBox(
-                      height: 48,
-                      width: double.infinity,
-                      child: CustomPaint(
-                        painter: _HistogramPainter(item.histogram),
-                      ),
-                    ),
-                  ],
-                  if (item.originalPath != null) ...[
-                    const SizedBox(height: 8),
-                    SegmentedButton<bool>(
-                      segments: const [
-                        ButtonSegment(value: false, label: Text('Enhanced')),
-                        ButtonSegment(value: true, label: Text('Original')),
-                      ],
-                      selected: {showOriginal},
-                      onSelectionChanged: (s) =>
-                          setDialogState(() => showOriginal = s.first),
-                    ),
-                  ],
-                ],
+          const SizedBox(height: 14),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              GestureDetector(
+                key: const Key('media_library_button'),
+                onTap: () => showLumoraMediaSheet(
+                  context,
+                  items: _sessionMedia,
+                  onSaveToGallery: _saveMediaToGallery,
+                  onEnhanceWithRecipe: _enhanceWithRecipe,
+                ),
+                child: Container(
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    color: LumoraColors.surfaceElevated,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: LumoraColors.hairline),
+                    image: (lastThumbFile != null && lastThumbFile.existsSync())
+                        ? DecorationImage(
+                            image: FileImage(lastThumbFile),
+                            fit: BoxFit.cover,
+                          )
+                        : null,
+                  ),
+                  child: (lastThumbFile != null && lastThumbFile.existsSync())
+                      ? null
+                      : Icon(
+                          (lastItem != null && lastItem.isVideo)
+                              ? Icons.videocam_rounded
+                              : Icons.photo_library_outlined,
+                          color: (lastItem != null && lastItem.isVideo)
+                              ? LumoraColors.gold
+                              : LumoraColors.textSecondary,
+                          size: 22,
+                        ),
+                ),
               ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(ctx).pop(),
-                child: const Text('Close'),
+              LumoraShutterButton(
+                isVideoMode: _mode == _CaptureMode.video,
+                isRecording: _isRecording,
+                enabled: _preview != null,
+                onTap: _onShutterPressed,
               ),
-              FilledButton.icon(
-                onPressed: () {
-                  Navigator.of(ctx).pop();
-                  _saveMediaToGallery(item);
-                },
-                icon: const Icon(Icons.download),
-                label: const Text('Save to Gallery'),
+              IconButton.filledTonal(
+                style: IconButton.styleFrom(
+                  backgroundColor: LumoraColors.surfaceElevated,
+                  foregroundColor: LumoraColors.textPrimary,
+                  fixedSize: const Size(48, 48),
+                ),
+                onPressed: (_isRecording || (_report?.cameras.length ?? 0) < 2)
+                    ? null
+                    : _switchCamera,
+                icon: const Icon(Icons.cameraswitch_rounded, size: 22),
+                tooltip: 'Switch Camera',
               ),
             ],
-          );
-        },
+          ),
+        ],
       ),
     );
   }
+}
 
-  Widget _buildMediaTab(BuildContext context) {
-    if (_sessionMedia.isEmpty) {
-      return const Center(
-        child: Text('No captured photos or videos in this session yet.'),
-      );
-    }
-    return ListView.builder(
-      padding: const EdgeInsets.all(16),
-      itemCount: _sessionMedia.length,
-      itemBuilder: (context, index) {
-        final item = _sessionMedia[index];
-        return Card(
-          child: ListTile(
-            leading: Icon(
-              item.isVideo
-                  ? Icons.videocam
-                  : item.originalPath != null
-                      ? Icons.auto_fix_high
-                      : Icons.photo,
+class _ModeTab extends StatelessWidget {
+  const _ModeTab({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? LumoraColors.gold : LumoraColors.textSecondary,
+              ),
             ),
-            title: Text(item.title),
-            subtitle: Text(
-              item.path,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+            const SizedBox(height: 4),
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              width: selected ? 18 : 0,
+              height: 2,
+              decoration: BoxDecoration(
+                color: LumoraColors.gold,
+                borderRadius: BorderRadius.circular(1),
+              ),
             ),
-            trailing: IconButton(
-              icon: const Icon(Icons.download),
-              tooltip: 'Save to Gallery',
-              onPressed: () => _saveMediaToGallery(item),
-            ),
-            onTap: item.isVideo ? null : () => _openPhotoViewer(item),
-          ),
-        );
-      },
+          ],
+        ),
+      ),
     );
   }
 }
@@ -1142,8 +1286,8 @@ class _RuleOfThirdsPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.35)
-      ..strokeWidth = 1.0;
+      ..color = Colors.white.withValues(alpha: 0.25)
+      ..strokeWidth = 0.8;
 
     for (var i = 1; i <= 2; i++) {
       final x = size.width * i / 3;
@@ -1155,28 +1299,4 @@ class _RuleOfThirdsPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
-}
-
-class _HistogramPainter extends CustomPainter {
-  _HistogramPainter(this.bins);
-
-  final List<double> bins;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (bins.isEmpty) return;
-    final barWidth = size.width / bins.length;
-    final paint = Paint()..color = const Color(0xFFE5A93C);
-    for (var i = 0; i < bins.length; i++) {
-      final h = (bins[i].clamp(0.0, 1.0)) * size.height;
-      canvas.drawRect(
-        Rect.fromLTWH(i * barWidth, size.height - h, barWidth - 1, h),
-        paint,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _HistogramPainter oldDelegate) =>
-      oldDelegate.bins != bins;
 }

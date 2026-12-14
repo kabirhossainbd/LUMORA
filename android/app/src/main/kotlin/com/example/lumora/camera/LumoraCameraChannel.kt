@@ -18,6 +18,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Versioned v1 platform channel bridge for LUMORA's native camera SDK.
@@ -72,12 +73,21 @@ class LumoraCameraChannel(
                 val cameraId = call.argument<String>("cameraId") ?: "0"
                 val width = call.argument<Int>("width") ?: 1920
                 val height = call.argument<Int>("height") ?: 1080
+                val replied = AtomicBoolean(false)
                 engine.startPreview(
                     cameraId = cameraId,
                     width = width,
                     height = height,
-                    onReady = { payload -> mainHandler.post { result.success(payload) } },
-                    onError = { code, msg -> mainHandler.post { result.error(code, msg, null) } },
+                    onReady = { payload ->
+                        if (replied.compareAndSet(false, true)) {
+                            mainHandler.post { result.success(payload) }
+                        }
+                    },
+                    onError = { code, msg ->
+                        if (replied.compareAndSet(false, true)) {
+                            mainHandler.post { result.error(code, msg, null) }
+                        }
+                    },
                 )
             }
             "stopPreview" -> {
@@ -117,20 +127,38 @@ class LumoraCameraChannel(
             }
             "capturePhoto" -> {
                 val captureRaw = call.argument<Boolean>("captureRaw") ?: false
+                val replied = AtomicBoolean(false)
                 engine.capturePhoto(
                     captureRaw = captureRaw,
-                    onCaptured = { payload -> mainHandler.post { result.success(payload) } },
-                    onError = { code, msg -> mainHandler.post { result.error(code, msg, null) } },
+                    onCaptured = { payload ->
+                        if (replied.compareAndSet(false, true)) {
+                            mainHandler.post { result.success(payload) }
+                        }
+                    },
+                    onError = { code, msg ->
+                        if (replied.compareAndSet(false, true)) {
+                            mainHandler.post { result.error(code, msg, null) }
+                        }
+                    },
                 )
             }
             "startRecording" -> {
                 val fps = call.argument<Int>("fps") ?: 30
                 val bitrate = call.argument<Int>("bitrate") ?: 16_000_000
+                val replied = AtomicBoolean(false)
                 engine.startRecording(
                     fps = fps,
                     bitrate = bitrate,
-                    onError = { code, msg -> mainHandler.post { result.error(code, msg, null) } },
-                    onStarted = { mainHandler.post { result.success(null) } },
+                    onError = { code, msg ->
+                        if (replied.compareAndSet(false, true)) {
+                            mainHandler.post { result.error(code, msg, null) }
+                        }
+                    },
+                    onStarted = {
+                        if (replied.compareAndSet(false, true)) {
+                            mainHandler.post { result.success(null) }
+                        }
+                    },
                 )
             }
             "stopRecording" -> {

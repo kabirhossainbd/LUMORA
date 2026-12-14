@@ -58,6 +58,9 @@ class Camera2Engine(
     @Volatile
     private var activeFlashMode: String = "off"
 
+    @Volatile
+    private var sessionGeneration: Long = 0L
+
     private var pendingIso: Int? = null
     private var pendingExposureNs: Long? = null
     private var pendingFocus: Float? = null
@@ -103,9 +106,15 @@ class Camera2Engine(
         }
 
         stopPreview()
+        val generation = ++sessionGeneration
 
         val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-        val chars = manager.getCameraCharacteristics(cameraId)
+        val chars = try {
+            manager.getCameraCharacteristics(cameraId)
+        } catch (err: Throwable) {
+            onError("CAMERA_ERROR", err.message ?: "Failed to read camera characteristics.")
+            return
+        }
         activeCharacteristics = chars
 
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
@@ -150,13 +159,14 @@ class Camera2Engine(
         }
         rawImageReader = rawReader
 
-        openCameraDevice(manager, cameraId, previewSurface, reader, rawReader, entry.id(), outW, outH, onReady, onError)
+        openCameraDevice(manager, cameraId, generation, previewSurface, reader, rawReader, entry.id(), outW, outH, onReady, onError)
     }
 
     @SuppressLint("MissingPermission")
     private fun openCameraDevice(
         manager: CameraManager,
         cameraId: String,
+        generation: Long,
         previewSurface: android.view.Surface,
         reader: ImageReader,
         rawReader: ImageReader?,
@@ -166,63 +176,89 @@ class Camera2Engine(
         onReady: (Map<String, Any>) -> Unit,
         onError: (String, String) -> Unit,
     ) {
-        manager.openCamera(
-            cameraId,
-            object : CameraDevice.StateCallback() {
-                override fun onOpened(camera: CameraDevice) {
-                    cameraDevice = camera
-                    val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                        addTarget(previewSurface)
-                    }
-                    previewBuilder = builder
-                    val targets = buildList {
-                        add(previewSurface)
-                        add(reader.surface)
-                        if (rawReader != null) add(rawReader.surface)
-                    }
-                    @Suppress("DEPRECATION")
-                    camera.createCaptureSession(
-                        targets,
-                        object : CameraCaptureSession.StateCallback() {
-                            override fun onConfigured(session: CameraCaptureSession) {
-                                captureSession = session
-                                session.setRepeatingRequest(
-                                    builder.build(),
-                                    previewCaptureCallback,
-                                    cameraHandler,
-                                )
-                                onReady(
-                                    mapOf(
-                                        "textureId" to textureId,
-                                        "width" to width,
-                                        "height" to height,
-                                    ),
-                                )
+        try {
+            manager.openCamera(
+                cameraId,
+                object : CameraDevice.StateCallback() {
+                    override fun onOpened(camera: CameraDevice) {
+                        if (generation != sessionGeneration) {
+                            runCatching { camera.close() }
+                            return
+                        }
+                        cameraDevice = camera
+                        try {
+                            val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                                addTarget(previewSurface)
                             }
-
-                            override fun onConfigureFailed(session: CameraCaptureSession) {
-                                onError("SESSION_FAILED", "Failed to configure Camera2 session.")
+                            previewBuilder = builder
+                            val targets = buildList {
+                                add(previewSurface)
+                                add(reader.surface)
+                                if (rawReader != null) add(rawReader.surface)
                             }
-                        },
-                        cameraHandler,
-                    )
-                }
+                            @Suppress("DEPRECATION")
+                            camera.createCaptureSession(
+                                targets,
+                                object : CameraCaptureSession.StateCallback() {
+                                    override fun onConfigured(session: CameraCaptureSession) {
+                                        if (generation != sessionGeneration) {
+                                            runCatching { session.close() }
+                                            return
+                                        }
+                                        captureSession = session
+                                        try {
+                                            session.setRepeatingRequest(
+                                                builder.build(),
+                                                previewCaptureCallback,
+                                                cameraHandler,
+                                            )
+                                            onReady(
+                                                mapOf(
+                                                    "textureId" to textureId,
+                                                    "width" to width,
+                                                    "height" to height,
+                                                ),
+                                            )
+                                        } catch (err: Throwable) {
+                                            onError("PREVIEW_FAILED", err.message ?: "Failed to start repeating request.")
+                                        }
+                                    }
 
-                override fun onDisconnected(camera: CameraDevice) {
-                    stopRecording()
-                    camera.close()
-                    cameraDevice = null
-                }
+                                    override fun onConfigureFailed(session: CameraCaptureSession) {
+                                        onError("SESSION_FAILED", "Failed to configure Camera2 session.")
+                                    }
+                                },
+                                cameraHandler,
+                            )
+                        } catch (err: Throwable) {
+                            runCatching { camera.close() }
+                            cameraDevice = null
+                            onError("SESSION_FAILED", err.message ?: "Failed to create Camera2 session.")
+                        }
+                    }
 
-                override fun onError(camera: CameraDevice, error: Int) {
-                    stopRecording()
-                    camera.close()
-                    cameraDevice = null
-                    onError("CAMERA_ERROR", "CameraDevice error code $error")
-                }
-            },
-            cameraHandler,
-        )
+                    override fun onDisconnected(camera: CameraDevice) {
+                        stopRecording()
+                        runCatching { camera.close() }
+                        if (cameraDevice === camera) {
+                            cameraDevice = null
+                        }
+                    }
+
+                    override fun onError(camera: CameraDevice, error: Int) {
+                        stopRecording()
+                        runCatching { camera.close() }
+                        if (cameraDevice === camera) {
+                            cameraDevice = null
+                        }
+                        onError("CAMERA_ERROR", "CameraDevice error code $error")
+                    }
+                },
+                cameraHandler,
+            )
+        } catch (err: Throwable) {
+            onError("CAMERA_OPEN_FAILED", err.message ?: "Failed to open Camera2 device.")
+        }
     }
 
     fun setManualControls(
@@ -513,10 +549,17 @@ class Camera2Engine(
             latch.countDown()
         }, cameraHandler)
 
-        val captureBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
-            addTarget(reader.surface)
+        try {
+            val captureBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                addTarget(reader.surface)
+                val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+                set(CaptureRequest.JPEG_ORIENTATION, sensorOrientation)
+            }
+            session.capture(captureBuilder.build(), null, cameraHandler)
+        } catch (err: Throwable) {
+            onError("CAPTURE_ERROR", err.message ?: "Failed to submit still capture request.")
+            return
         }
-        session.capture(captureBuilder.build(), null, cameraHandler)
 
         Thread {
             latch.await(5, TimeUnit.SECONDS)
@@ -579,18 +622,19 @@ class Camera2Engine(
     }
 
     fun stopPreview() {
-        stopRecording()
-        captureSession?.close()
+        sessionGeneration++
+        runCatching { stopRecording() }
+        runCatching { captureSession?.close() }
         captureSession = null
-        cameraDevice?.close()
+        runCatching { cameraDevice?.close() }
         cameraDevice = null
-        imageReader?.close()
+        runCatching { imageReader?.close() }
         imageReader = null
-        rawImageReader?.close()
+        runCatching { rawImageReader?.close() }
         rawImageReader = null
-        renderer?.release()
+        runCatching { renderer?.release() }
         renderer = null
-        textureEntry?.release()
+        runCatching { textureEntry?.release() }
         textureEntry = null
     }
 

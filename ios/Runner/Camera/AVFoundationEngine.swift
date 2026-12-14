@@ -115,6 +115,10 @@ final class AVFoundationEngine: NSObject {
       let photoOut = AVCapturePhotoOutput()
       if session.canAddOutput(photoOut) {
         session.addOutput(photoOut)
+        if let photoConn = photoOut.connection(with: .video),
+           photoConn.isVideoOrientationSupported {
+          photoConn.videoOrientation = .portrait
+        }
       }
       session.commitConfiguration()
 

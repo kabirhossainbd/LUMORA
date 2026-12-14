@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lumora/camera/camera_contract_v1.dart';
 import 'package:lumora/commercial/entitlement_service.dart';
 import 'package:lumora/main.dart';
+import 'package:lumora/ui/widgets/pro_wheel.dart';
+import 'package:lumora/ui/widgets/shutter_button.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -17,7 +19,7 @@ void main() {
         .setMockMethodCallHandler(channel, null);
   });
 
-  testWidgets('requests permissions, probes hardware, previews, captures photo and video', (
+  testWidgets('LUMORA flagship UI auto-previews, focuses, shoots photo/video, opens Pro Controls & Settings', (
     tester,
   ) async {
     final calls = <String>[];
@@ -61,7 +63,7 @@ void main() {
                 ],
               };
             case 'startPreview':
-              return {'textureId': 42, 'width': 1920, 'height': 1080};
+              return {'textureId': 42, 'width': 1080, 'height': 1920};
             case 'setLut':
             case 'setManualControls':
             case 'setFocusPoint':
@@ -100,63 +102,83 @@ void main() {
     await tester.pumpWidget(const LumoraApp());
     await tester.pumpAndSettle();
 
+    expect(find.text('CAPTURE. CREATE. INSPIRE.'), findsOneWidget);
+    expect(find.text('Start Capturing'), findsOneWidget);
+    expect(calls, isEmpty);
+
+    await tester.tap(find.text('Start Capturing'));
+    await tester.pumpAndSettle();
+
     expect(calls.first, 'requestPermissions');
-    expect(find.textContaining('Engine v0.1.0'), findsOneWidget);
-    expect(find.textContaining('Camera 0 (BACK)'), findsOneWidget);
-
-    await tester.tap(find.text('Viewfinder'));
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('Start Preview (BACK)'));
-    await tester.pumpAndSettle();
+    expect(find.text('LUMORA'), findsOneWidget);
+    expect(find.text('PRO'), findsOneWidget);
     expect(find.byType(Texture), findsOneWidget);
-    expect(find.textContaining('Thermal:'), findsOneWidget);
-    expect(find.text('RAW'), findsOneWidget);
 
     await tester.tap(find.byType(Texture));
     await tester.pumpAndSettle();
     expect(calls, contains('setFocusPoint'));
 
-    await tester.tap(find.text('1.0x'));
+    await tester.tap(find.text('2x'));
     await tester.pumpAndSettle();
     expect(calls, contains('setZoom'));
-    expect(find.text('2.0x'), findsOneWidget);
 
     await tester.tap(find.byTooltip('Toggle Torch'));
     await tester.pumpAndSettle();
     expect(calls, contains('setFlashMode'));
 
-    await tester.tap(find.byType(Switch));
+    await tester.tap(find.text('Warm Cinema'));
     await tester.pumpAndSettle();
     expect(calls, contains('setLut'));
 
-    await tester.tap(find.text('Photo'));
+    // Capture photo via shutter button
+    await tester.tap(find.byType(LumoraShutterButton));
     await tester.pumpAndSettle();
-    expect(find.textContaining('/tmp/lumora_original.jpg'), findsOneWidget);
+    expect(calls, contains('capturePhoto'));
 
-    await tester.tap(find.text('Enhance'));
+    // Switch to Video mode and record/stop
+    await tester.tap(find.text('Video'));
     await tester.pumpAndSettle();
-    expect(
-      find.textContaining('/tmp/lumora_original_processed.jpg'),
-      findsOneWidget,
-    );
-
-    await tester.tap(find.text('Record'));
+    await tester.tap(find.byType(LumoraShutterButton));
     await tester.pumpAndSettle();
     expect(calls, contains('startRecording'));
-
-    await tester.tap(find.text('Stop'));
+    await tester.tap(find.byType(LumoraShutterButton));
     await tester.pumpAndSettle();
-    expect(find.textContaining('/tmp/lumora_vid.mp4'), findsOneWidget);
+    expect(calls, contains('stopRecording'));
 
-    await tester.tap(find.text('Media'));
+    // Toggle inline Pro Wheel (unobstructed live view)
+    await tester.tap(find.byTooltip('Pro Controls'));
     await tester.pumpAndSettle();
-    expect(find.text('VIDEO (1500 ms)'), findsOneWidget);
-    expect(find.text('ENHANCED (4032x3024)'), findsOneWidget);
+    expect(find.byType(LumoraProWheel), findsOneWidget);
+    await tester.tap(find.text('AUTO'));
+    await tester.pumpAndSettle();
+    expect(calls, contains('setManualControls'));
 
-    await tester.tap(find.text('ENHANCED (4032x3024)'));
+    // Open Media sheet
+    await tester.tap(find.byKey(const Key('media_library_button')));
     await tester.pumpAndSettle();
-    expect(find.text('Save to Gallery'), findsOneWidget);
+    expect(find.text('Session Media (2)'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.close));
+    await tester.pumpAndSettle();
+
+    // Open Settings screen
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('Settings'), findsOneWidget);
+    expect(find.text('Camera Settings'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    // Open Mode Selector sheet
+    await tester.tap(find.text('More'));
+    await tester.pumpAndSettle();
+    expect(find.text('Select Mode'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.close));
+    await tester.pumpAndSettle();
+
+    // Open Premium screen
+    await tester.tap(find.text('PRO'));
+    await tester.pumpAndSettle();
+    expect(find.text('LUMORA Pro'), findsOneWidget);
   });
 
   test('EntitlementService gates pro features and CompatibilityReportExporter outputs valid JSON', () {

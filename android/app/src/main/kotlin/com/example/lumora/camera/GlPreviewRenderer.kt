@@ -65,16 +65,18 @@ class GlPreviewRenderer(
         val latch = CountDownLatch(1)
         var createdSurface: Surface? = null
         handler.post {
-            initEgl()
-            initGl()
-            outputSurfaceTexture.setDefaultBufferSize(outputWidth, outputHeight)
-            val st = SurfaceTexture(oesTexId).apply {
-                setDefaultBufferSize(inputWidth, inputHeight)
-                setOnFrameAvailableListener(this@GlPreviewRenderer, handler)
+            runCatching {
+                initEgl()
+                initGl()
+                outputSurfaceTexture.setDefaultBufferSize(outputWidth, outputHeight)
+                val st = SurfaceTexture(oesTexId).apply {
+                    setDefaultBufferSize(inputWidth, inputHeight)
+                    setOnFrameAvailableListener(this@GlPreviewRenderer, handler)
+                }
+                inputSurfaceTexture = st
+                createdSurface = Surface(st)
+                inputSurface = createdSurface
             }
-            inputSurfaceTexture = st
-            createdSurface = Surface(st)
-            inputSurface = createdSurface
             latch.countDown()
         }
         latch.await(3, TimeUnit.SECONDS)
@@ -142,23 +144,33 @@ class GlPreviewRenderer(
     }
 
     override fun onFrameAvailable(surfaceTexture: SurfaceTexture) {
-        if (released) return
-        surfaceTexture.updateTexImage()
-        surfaceTexture.getTransformMatrix(texMatrix)
+        if (released ||
+            eglDisplay == EGL14.EGL_NO_DISPLAY ||
+            eglSurface == EGL14.EGL_NO_SURFACE ||
+            eglContext == EGL14.EGL_NO_CONTEXT
+        ) {
+            return
+        }
+        runCatching {
+            surfaceTexture.updateTexImage()
+            surfaceTexture.getTransformMatrix(texMatrix)
 
-        drawQuad()
-        EGL14.eglSwapBuffers(eglDisplay, eglSurface)
-
-        if (recordingEglSurface != EGL14.EGL_NO_SURFACE) {
-            EGL14.eglMakeCurrent(eglDisplay, recordingEglSurface, recordingEglSurface, eglContext)
             drawQuad()
-            EGLExt.eglPresentationTimeANDROID(
-                eglDisplay,
-                recordingEglSurface,
-                SystemClock.elapsedRealtimeNanos(),
-            )
-            EGL14.eglSwapBuffers(eglDisplay, recordingEglSurface)
-            EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+            EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+
+            val recSurface = recordingEglSurface
+            if (recSurface != EGL14.EGL_NO_SURFACE) {
+                if (EGL14.eglMakeCurrent(eglDisplay, recSurface, recSurface, eglContext)) {
+                    drawQuad()
+                    EGLExt.eglPresentationTimeANDROID(
+                        eglDisplay,
+                        recSurface,
+                        SystemClock.elapsedRealtimeNanos(),
+                    )
+                    EGL14.eglSwapBuffers(eglDisplay, recSurface)
+                    EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+                }
+            }
         }
     }
 
@@ -245,19 +257,20 @@ class GlPreviewRenderer(
             )
             EGL14.eglChooseConfig(eglDisplay, fallbackAttribs, 0, configs, 0, 1, numConfigs, 0)
         }
-        eglConfig = configs[0]
+        val chosenConfig = configs[0] ?: error("No compatible EGLConfig found")
+        eglConfig = chosenConfig
 
         val ctxAttribs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE)
         eglContext = EGL14.eglCreateContext(
             eglDisplay,
-            configs[0],
+            chosenConfig,
             EGL14.EGL_NO_CONTEXT,
             ctxAttribs,
             0,
         )
         eglSurface = EGL14.eglCreateWindowSurface(
             eglDisplay,
-            configs[0],
+            chosenConfig,
             outputSurfaceTexture,
             intArrayOf(EGL14.EGL_NONE),
             0,

@@ -1,0 +1,143 @@
+import 'package:flutter/material.dart';
+
+import '../../core/design/lumora_tokens.dart';
+
+enum LumoraCameraMode {
+  photo('Photo', 'High-res capture', Icons.photo_camera_outlined, true),
+  pro('Pro', 'Manual sensor control', Icons.tune_rounded, true),
+  video('Video', 'Hardware-encoded MP4', Icons.videocam_outlined, true),
+  portrait('Portrait', 'Depth bokeh mode', Icons.portrait_outlined, false),
+  night('Night', 'Multi-frame low light', Icons.nightlight_round, false),
+  slowMo('Slow Motion', 'High-FPS capture', Icons.slow_motion_video, false),
+  timeLapse('Time Lapse', 'Interval capture', Icons.timelapse, false),
+  panorama('Panorama', 'Wide stitch capture', Icons.panorama_outlined, false),
+  macro('Macro', 'Close-focus lens', Icons.filter_vintage_outlined, false);
+
+  const LumoraCameraMode(
+    this.label,
+    this.subtitle,
+    this.icon,
+    this.isImplemented,
+  );
+
+  final String label;
+  final String subtitle;
+  final IconData icon;
+  final bool isImplemented;
+}
+
+Future<void> showModeSelectorSheet(
+  BuildContext context, {
+  required LumoraCameraMode activeMode,
+  required ValueChanged<LumoraCameraMode> onSelectMode,
+}) {
+  return showModalBottomSheet<void>(
+    context: context,
+    backgroundColor: LumoraTokens.surface,
+    isScrollControlled: true,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(
+        top: Radius.circular(LumoraTokens.radiusSheet),
+      ),
+    ),
+    builder: (ctx) => SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text('Select Mode', style: LumoraTokens.titleMedium),
+              IconButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                icon: const Icon(Icons.close),
+              ),
+            ],
+          ),
+          const SizedBox(height: LumoraTokens.md),
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 3,
+              mainAxisSpacing: 10,
+              crossAxisSpacing: 10,
+              childAspectRatio: 0.96,
+            ),
+            itemCount: LumoraCameraMode.values.length,
+            itemBuilder: (ctx, i) {
+              final mode = LumoraCameraMode.values[i];
+              final selected = mode == activeMode;
+              final enabled = mode.isImplemented;
+
+              return InkWell(
+                onTap: enabled
+                    ? () {
+                        Navigator.of(ctx).pop();
+                        onSelectMode(mode);
+                      }
+                    : null,
+                borderRadius: BorderRadius.circular(LumoraTokens.radiusMd),
+                child: Opacity(
+                  opacity: enabled ? 1.0 : 0.42,
+                  child: Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? LumoraTokens.primaryAccentSoft
+                          : LumoraTokens.elevatedSurface,
+                      borderRadius: BorderRadius.circular(LumoraTokens.radiusMd),
+                      border: Border.all(
+                        color: selected
+                            ? LumoraTokens.primaryAccent
+                            : LumoraTokens.divider,
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          mode.icon,
+                          color: selected
+                              ? LumoraTokens.primaryAccent
+                              : LumoraTokens.primaryText,
+                          size: 24,
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          mode.label,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: selected
+                                ? LumoraTokens.primaryAccent
+                                : LumoraTokens.primaryText,
+                          ),
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          enabled ? mode.subtitle : 'Hardware / Phase 2+',
+                          style: const TextStyle(
+                            fontSize: 9,
+                            color: LumoraTokens.secondaryText,
+                          ),
+                          textAlign: TextAlign.center,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+      ),
+    ),
+  );
+}

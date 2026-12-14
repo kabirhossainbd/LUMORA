@@ -23,6 +23,7 @@
 		97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FD1CF9000F007C117D /* Assets.xcassets */; };
 		97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */; };
 		BB2E25DD645A410AD6DF16D9 /* c_api.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 6D324F0D858702267044984F /* c_api.cpp */; };
+		C36A13B26C2405A72738BC87 /* LumoraDesignTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCB94F430CDFA37504512EB3 /* LumoraDesignTokens.swift */; };
 		C3759B417BE97002D7C20934 /* CapabilityProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC2DC23F367706949F01F3FD /* CapabilityProbe.swift */; };
 		C89D0E0E47FD79393D167D09 /* ThermalMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D2BB3CB6081C0FA470353D5 /* ThermalMonitor.swift */; };
 		CF09192662766EE4006DF291 /* image_processor.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 5BD6BA615D467DA8E48ECCF4 /* image_processor.cpp */; };
@@ -81,6 +82,7 @@
 		97C147021CF9000F007C117D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B8BDD2ADD50841CDB4CE4A8E /* MetalPreviewRenderer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = MetalPreviewRenderer.swift; path = Camera/MetalPreviewRenderer.swift; sourceTree = "<group>"; };
 		C7CAD67B13C917D75AE6AEE5 /* LumoraCameraChannel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LumoraCameraChannel.swift; path = Camera/LumoraCameraChannel.swift; sourceTree = "<group>"; };
+		CCB94F430CDFA37504512EB3 /* LumoraDesignTokens.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = LumoraDesignTokens.swift; path = Design/LumoraDesignTokens.swift; sourceTree = "<group>"; };
 		EC2DC23F367706949F01F3FD /* CapabilityProbe.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = CapabilityProbe.swift; path = Camera/CapabilityProbe.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -96,6 +98,14 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		00C15B02739B2D679324B172 /* Design */ = {
+			isa = PBXGroup;
+			children = (
+				CCB94F430CDFA37504512EB3 /* LumoraDesignTokens.swift */,
+			);
+			name = Design;
+			sourceTree = "<group>";
+		};
 		331C8082294A63A400263BE5 /* RunnerTests */ = {
 			isa = PBXGroup;
 			children = (
@@ -175,6 +185,7 @@
 				7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
 				729C99AB4DCA3034C4C1CA5A /* Camera */,
+				00C15B02739B2D679324B172 /* Design */,
 			);
 			path = Runner;
 			sourceTree = "<group>";
@@ -346,6 +357,7 @@
 				CF09DFD25A562E0E8105643B /* VideoRecorder.swift in Sources */,
 				CF09192662766EE4006DF291 /* image_processor.cpp in Sources */,
 				C89D0E0E47FD79393D167D09 /* ThermalMonitor.swift in Sources */,
+				C36A13B26C2405A72738BC87 /* LumoraDesignTokens.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
