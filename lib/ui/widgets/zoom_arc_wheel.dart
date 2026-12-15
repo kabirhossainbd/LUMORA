@@ -7,14 +7,14 @@ import 'package:flutter/services.dart';
 
 import '../../core/design/lumora_tokens.dart';
 
-/// Smooth 60/120fps Curved Arc Focal-Length Zoom Wheel.
-/// Maps device zoom [1.0 .. maxZoom] to 35mm-equivalent focal length (24mm base)
-/// with RepaintBoundary isolation and inertial fling physics.
+/// Wide, slim 60/120fps Curved Arc Focal-Length Zoom Wheel (1x .. 50x).
+/// Matches flagship telephoto arc ergonomics with RepaintBoundary isolation
+/// and inertial fling physics.
 class LumoraZoomArcWheel extends StatefulWidget {
   const LumoraZoomArcWheel({
     super.key,
     required this.zoom,
-    required this.maxZoom,
+    this.maxZoom = 50.0,
     required this.onZoomChanged,
     this.baseFocalMm = 24.0,
   });
@@ -37,12 +37,11 @@ class _LumoraZoomArcWheelState extends State<LumoraZoomArcWheel>
   DateTime _lastEmitAt = DateTime.fromMillisecondsSinceEpoch(0);
   Timer? _trailingTimer;
 
-  double get _effectiveMaxZoom => widget.maxZoom.clamp(2.0, 20.0);
+  double get _effectiveMaxZoom => widget.maxZoom.clamp(2.0, 50.0);
 
   double _zoomToNorm(double z) {
     final maxZ = _effectiveMaxZoom;
     if (maxZ <= 1.0) return 0.0;
-    // Logarithmic curve feels natural for optical/digital focal length dialing.
     return (math.log(z.clamp(1.0, maxZ)) / math.log(maxZ)).clamp(0.0, 1.0);
   }
 
@@ -55,7 +54,7 @@ class _LumoraZoomArcWheelState extends State<LumoraZoomArcWheel>
   void initState() {
     super.initState();
     _normNotifier = ValueNotifier<double>(_zoomToNorm(widget.zoom));
-    _lastTick = (_normNotifier.value * 36).round();
+    _lastTick = (_normNotifier.value * 24).round();
     _flingController = AnimationController.unbounded(vsync: this)
       ..addListener(_onFlingTick);
   }
@@ -91,7 +90,7 @@ class _LumoraZoomArcWheelState extends State<LumoraZoomArcWheel>
     final clamped = nextNorm.clamp(0.0, 1.0);
     _normNotifier.value = clamped;
 
-    final tick = (clamped * 36).round();
+    final tick = (clamped * 24).round();
     if (tick != _lastTick) {
       _lastTick = tick;
       HapticFeedback.selectionClick();
@@ -124,29 +123,25 @@ class _LumoraZoomArcWheelState extends State<LumoraZoomArcWheel>
           builder: (context, norm, _) {
             final z = _normToZoom(norm);
             final focalMm = (widget.baseFocalMm * z).round();
-            return Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.58),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: LumoraTokens.champagneGold.withValues(alpha: 0.35),
-                ),
-              ),
-              child: Text(
-                '${focalMm}mm • ${z.toStringAsFixed(1)}x',
-                style: const TextStyle(
-                  fontFamily: LumoraTokens.fontFamily,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  color: LumoraTokens.champagneGold,
-                  fontFeatures: [FontFeature.tabularFigures()],
-                ),
+            return Text(
+              '${focalMm}mm  •  ${z.toStringAsFixed(1)}x',
+              style: TextStyle(
+                fontFamily: LumoraTokens.fontFamily,
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+                color: LumoraTokens.champagneGold,
+                fontFeatures: const [FontFeature.tabularFigures()],
+                shadows: [
+                  Shadow(
+                    color: Colors.black.withValues(alpha: 0.75),
+                    blurRadius: 6,
+                  ),
+                ],
               ),
             );
           },
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 2),
         GestureDetector(
           behavior: HitTestBehavior.opaque,
           onHorizontalDragStart: (_) {
@@ -154,16 +149,23 @@ class _LumoraZoomArcWheelState extends State<LumoraZoomArcWheel>
             _flingController.stop();
           },
           onHorizontalDragUpdate: (details) {
-            final nextNorm = _normNotifier.value - (details.delta.dx / 240.0);
+            final width = context.size?.width ?? 340.0;
+            final nextNorm =
+                _normNotifier.value - (details.delta.dx / (width * 0.95));
             _updateNorm(nextNorm);
           },
           onHorizontalDragEnd: (details) {
             _isDragging = false;
+            final width = context.size?.width ?? 340.0;
             final vx = details.velocity.pixelsPerSecond.dx;
             if (vx.abs() > 45) {
               _flingController.value = _normNotifier.value;
               _flingController.animateWith(
-                FrictionSimulation(0.035, _normNotifier.value, -vx / 240.0),
+                FrictionSimulation(
+                  0.032,
+                  _normNotifier.value,
+                  -vx / (width * 0.95),
+                ),
               );
             } else {
               _emitZoom(_normNotifier.value);
@@ -171,8 +173,8 @@ class _LumoraZoomArcWheelState extends State<LumoraZoomArcWheel>
           },
           child: RepaintBoundary(
             child: SizedBox(
-              width: 280,
-              height: 64,
+              width: double.infinity,
+              height: 82,
               child: CustomPaint(
                 painter: _ZoomArcPainter(
                   normListenable: _normNotifier,
@@ -203,58 +205,59 @@ class _ZoomArcPainter extends CustomPainter {
   final Paint _tickPaint = Paint()..strokeCap = StrokeCap.round;
   final Paint _needlePaint = Paint()
     ..color = LumoraTokens.champagneGold
-    ..strokeWidth = 2.4
+    ..strokeWidth = 2.2
     ..strokeCap = StrokeCap.round;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height * 2.15);
-    final radius = size.height * 1.92;
+    final center = Offset(size.width / 2, size.height * 2.55);
+    final radius = size.height * 2.36;
 
-    // Subtle dark curved arc backdrop
-    final arcPath = Path()
-      ..addArc(
-        Rect.fromCircle(center: center, radius: radius),
-        -math.pi * 0.72,
-        math.pi * 0.44,
-      );
+    // Wide, slim semi-transparent dark curved arc band
     _bgPaint
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 44
+      ..strokeWidth = 38
       ..strokeCap = StrokeCap.round
-      ..color = Colors.black.withValues(alpha: 0.56);
-    canvas.drawPath(arcPath, _bgPaint);
-
-    // Subtle rim border
-    _bgPaint
-      ..strokeWidth = 1.0
-      ..color = Colors.white.withValues(alpha: 0.14);
+      ..color = Colors.black.withValues(alpha: 0.44);
     canvas.drawArc(
-      Rect.fromCircle(center: center, radius: radius + 22),
-      -math.pi * 0.72,
-      math.pi * 0.44,
+      Rect.fromCircle(center: center, radius: radius),
+      -math.pi * 0.74,
+      math.pi * 0.48,
       false,
       _bgPaint,
     );
 
-    const totalTicks = 37;
-    const arcSpanRad = 0.76;
+    // Subtle thin top arc rim
+    _bgPaint
+      ..strokeWidth = 0.9
+      ..color = Colors.white.withValues(alpha: 0.16);
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: radius + 19),
+      -math.pi * 0.74,
+      math.pi * 0.48,
+      false,
+      _bgPaint,
+    );
+
+    // Well-spaced ticks (not crowded) across wide arc
+    const totalTicks = 25;
+    const arcSpanRad = 1.08;
     final offsetRad = (normListenable.value - 0.5) * arcSpanRad;
 
     for (var i = 0; i < totalTicks; i++) {
       final tickNorm = i / (totalTicks - 1);
       final angle = -math.pi / 2 + (tickNorm - 0.5) * arcSpanRad - offsetRad;
       final rel = (angle + math.pi / 2).abs();
-      if (rel > 0.36) continue;
+      if (rel > 0.44) continue;
 
-      final isMajor = i % 6 == 0;
-      final alpha = (1.0 - (rel / 0.36)).clamp(0.0, 1.0);
-      final rInner = radius + (isMajor ? 2 : 7);
+      final isMajor = i % 4 == 0;
+      final alpha = (1.0 - (rel / 0.44)).clamp(0.0, 1.0);
+      final rInner = radius + (isMajor ? 5 : 9);
       final rOuter = radius + 17;
 
       _tickPaint
-        ..color = LumoraTokens.titaniumSilver.withValues(alpha: alpha * 0.9)
-        ..strokeWidth = isMajor ? 1.7 : 1.0;
+        ..color = Colors.white.withValues(alpha: alpha * 0.85)
+        ..strokeWidth = isMajor ? 1.5 : 1.0;
 
       canvas.drawLine(
         Offset(
@@ -276,24 +279,24 @@ class _ZoomArcPainter extends CustomPainter {
             text: '$mm',
             style: TextStyle(
               fontFamily: LumoraTokens.fontFamily,
-              fontSize: 9,
+              fontSize: 10,
               fontWeight: FontWeight.w600,
-              color: LumoraTokens.titaniumSilver.withValues(alpha: alpha * 0.85),
+              color: Colors.white.withValues(alpha: alpha * 0.88),
             ),
           ),
           textDirection: TextDirection.ltr,
         )..layout();
-        final rText = radius - 9;
+        final rText = radius - 8;
         final tx = center.dx + math.cos(angle) * rText - tp.width / 2;
         final ty = center.dy + math.sin(angle) * rText - tp.height / 2;
         tp.paint(canvas, Offset(tx, ty));
       }
     }
 
-    // Fixed center Champagne Gold indicator needle
+    // Fixed center Champagne Gold indicator tick
     canvas.drawLine(
-      Offset(size.width / 2, center.dy - radius - 20),
-      Offset(size.width / 2, center.dy - radius - 2),
+      Offset(size.width / 2, center.dy - radius - 18),
+      Offset(size.width / 2, center.dy - radius - 3),
       _needlePaint,
     );
   }

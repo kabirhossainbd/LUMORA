@@ -272,7 +272,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
 
   Future<void> _setZoomLevel(double zoom) async {
     HapticFeedback.selectionClick();
-    final clamped = zoom.clamp(1.0, _selectedCamera?.maxZoom ?? 8.0);
+    final clamped = zoom.clamp(1.0, 50.0);
     _zoomNotifier.value = clamped;
     await widget.cameraClient.setZoom(clamped);
     if (!mounted) return;
@@ -1161,25 +1161,10 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                         ),
                       ),
                     ),
-                    Positioned(
-                      top: 52,
-                      left: 12,
-                      child: IgnorePointer(
-                        child: RepaintBoundary(
-                          child: ValueListenableBuilder<double>(
-                            valueListenable: _zoomNotifier,
-                            builder: (context, z, _) {
-                              if (z < 2.8) return const SizedBox.shrink();
-                              return _TelephotoPipMinimap(zoom: z);
-                            },
-                          ),
-                        ),
-                      ),
-                    ),
                     if (_showHistogram)
                       Positioned(
                         top: 52,
-                        right: 12,
+                        left: 12,
                         child: IgnorePointer(
                           child: RepaintBoundary(
                             child: Container(
@@ -1312,10 +1297,10 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                     children: [
                       if (_showZoomArc)
                         Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.only(bottom: 6),
                           child: LumoraZoomArcWheel(
                             zoom: _zoom,
-                            maxZoom: cam.maxZoom,
+                            maxZoom: 50.0,
                             onZoomChanged: _onArcZoomChanged,
                           ),
                         ),
@@ -1333,12 +1318,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                           child: ValueListenableBuilder<double>(
                             valueListenable: _zoomNotifier,
                             builder: (context, activeZoom, _) {
-                              final stops = [
-                                1.0,
-                                2.0,
-                                if (cam.maxZoom >= 3.0) 3.0,
-                                if (cam.maxZoom >= 5.0) 5.0,
-                              ];
+                              const stops = [1.0, 2.0, 5.0, 10.0, 50.0];
                               return Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
@@ -1922,68 +1902,6 @@ class _AudioVuMeter extends StatelessWidget {
           }),
         );
       },
-    );
-  }
-}
-
-class _TelephotoPipMinimap extends StatelessWidget {
-  const _TelephotoPipMinimap({required this.zoom});
-
-  final double zoom;
-
-  @override
-  Widget build(BuildContext context) {
-    final frac = (1.0 / zoom.clamp(1.0, 20.0)).clamp(0.08, 0.85);
-    return Container(
-      width: 66,
-      height: 88,
-      padding: const EdgeInsets.all(6),
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.62),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: Colors.white.withValues(alpha: 0.18),
-        ),
-      ),
-      child: Column(
-        children: [
-          Expanded(
-            child: LayoutBuilder(
-              builder: (context, c) {
-                final boxW = c.maxWidth * frac;
-                final boxH = c.maxHeight * frac;
-                return Stack(
-                  children: [
-                    Center(
-                      child: Container(
-                        width: boxW,
-                        height: boxH,
-                        decoration: BoxDecoration(
-                          border: Border.all(
-                            color: LumoraColors.gold,
-                            width: 1.4,
-                          ),
-                          color: LumoraColors.gold.withValues(alpha: 0.12),
-                        ),
-                      ),
-                    ),
-                  ],
-                );
-              },
-            ),
-          ),
-          const SizedBox(height: 3),
-          Text(
-            '${zoom.toStringAsFixed(1)}x',
-            style: const TextStyle(
-              fontSize: 9,
-              fontWeight: FontWeight.w700,
-              color: LumoraColors.gold,
-              fontFeatures: [FontFeature.tabularFigures()],
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

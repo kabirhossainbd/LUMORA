@@ -68,6 +68,9 @@ class Camera2Engine(
     @Volatile
     private var activeFrameAspect: Float = 0f
 
+    @Volatile
+    private var activeTotalZoom: Float = 1f
+
     private var pendingIso: Int? = null
     private var pendingExposureNs: Long? = null
     private var pendingFocus: Float? = null
@@ -488,20 +491,36 @@ class Camera2Engine(
     }
 
     fun setZoom(zoom: Float) {
+        val totalZoom = zoom.coerceIn(1f, 50f)
+        activeTotalZoom = totalZoom
+        val chars = activeCharacteristics
+        val maxHwZoom = chars?.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
+
+        val hwZoom: Float
+        val gpuZoom: Float
+        if (totalZoom < 2.8f) {
+            hwZoom = totalZoom.coerceIn(1f, maxOf(1f, maxHwZoom))
+            gpuZoom = (totalZoom / hwZoom).coerceAtLeast(1f)
+        } else {
+            // Keep Camera2 at 1x wide so the GL PiP minimap shows the live 1x feed
+            // while GPU zoom smoothly scales up to 50x.
+            hwZoom = 1f
+            gpuZoom = totalZoom
+        }
+        renderer?.setZoomState(digital = gpuZoom, total = totalZoom)
+
         cameraHandler.post {
             val session = captureSession ?: return@post
             val builder = previewBuilder ?: return@post
-            val chars = activeCharacteristics ?: return@post
-            val maxZoom = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
-            val clampedZoom = zoom.coerceIn(1f, maxOf(1f, maxZoom))
+            val c = activeCharacteristics ?: return@post
 
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, clampedZoom)
+                builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, hwZoom)
             } else {
-                val activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+                val activeArray = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
                     ?: return@post
-                val cropW = (activeArray.width() / clampedZoom).toInt()
-                val cropH = (activeArray.height() / clampedZoom).toInt()
+                val cropW = (activeArray.width() / hwZoom).toInt()
+                val cropH = (activeArray.height() / hwZoom).toInt()
                 val left = (activeArray.width() - cropW) / 2
                 val top = (activeArray.height() - cropH) / 2
                 builder.set(
@@ -654,10 +673,11 @@ class Camera2Engine(
                 val bytes = ByteArray(buffer.remaining())
                 buffer.get(bytes)
                 val outFile = File(context.filesDir, "lumora_${System.currentTimeMillis()}.jpg")
-                if (activeFrameAspect > 0.05f) {
+                if (activeFrameAspect > 0.05f || activeTotalZoom >= 2.8f) {
                     val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                     if (bmp != null) {
-                        val cropped = applyFrameCropAndBorder(bmp, activeFrameAspect, false)
+                        val gpuZoomCrop = if (activeTotalZoom >= 2.8f) activeTotalZoom else 1f
+                        val cropped = applyFrameAndZoomCrop(bmp, activeFrameAspect, gpuZoomCrop)
                         imgW = cropped.width
                         imgH = cropped.height
                         FileOutputStream(outFile).use { fos ->
@@ -776,52 +796,37 @@ class Camera2Engine(
         textureEntry = null
     }
 
-    private fun applyFrameCropAndBorder(
+    private fun applyFrameAndZoomCrop(
         src: android.graphics.Bitmap,
         targetAspect: Float,
-        cinemaBorder: Boolean,
+        zoomFactor: Float,
     ): android.graphics.Bitmap {
         var working = src
+        if (zoomFactor > 1.05f) {
+            val zw = (working.width / zoomFactor).toInt().coerceIn(2, working.width)
+            val zh = (working.height / zoomFactor).toInt().coerceIn(2, working.height)
+            val zx = (working.width - zw) / 2
+            val zy = (working.height - zh) / 2
+            working = android.graphics.Bitmap.createBitmap(working, zx, zy, zw, zh)
+        }
         if (targetAspect > 0.05f) {
-            val curAspect = src.width.toFloat() / maxOf(1, src.height).toFloat()
+            val curAspect = working.width.toFloat() / maxOf(1, working.height).toFloat()
             val cropW: Int
             val cropH: Int
             if (curAspect > targetAspect) {
-                cropH = src.height
-                cropW = (cropH * targetAspect).toInt().coerceIn(1, src.width)
+                cropH = working.height
+                cropW = (cropH * targetAspect).toInt().coerceIn(1, working.width)
             } else {
-                cropW = src.width
-                cropH = (cropW / targetAspect).toInt().coerceIn(1, src.height)
+                cropW = working.width
+                cropH = (cropW / targetAspect).toInt().coerceIn(1, working.height)
             }
-            val left = (src.width - cropW) / 2
-            val top = (src.height - cropH) / 2
-            working = android.graphics.Bitmap.createBitmap(src, left, top, cropW, cropH)
+            val left = (working.width - cropW) / 2
+            val top = (working.height - cropH) / 2
+            val aspectCropped = android.graphics.Bitmap.createBitmap(working, left, top, cropW, cropH)
+            if (working !== src) working.recycle()
+            working = aspectCropped
         }
-        if (!cinemaBorder) return working
-
-        val pad = (minOf(working.width, working.height) * 0.035f).toInt().coerceAtLeast(16)
-        val out = android.graphics.Bitmap.createBitmap(
-            working.width + pad * 2,
-            working.height + pad * 2,
-            android.graphics.Bitmap.Config.ARGB_8888,
-        )
-        val canvas = android.graphics.Canvas(out)
-        canvas.drawColor(android.graphics.Color.rgb(8, 10, 15))
-        canvas.drawBitmap(working, pad.toFloat(), pad.toFloat(), null)
-        val borderPaint = android.graphics.Paint().apply {
-            style = android.graphics.Paint.Style.STROKE
-            color = android.graphics.Color.rgb(214, 183, 121)
-            strokeWidth = 2f
-        }
-        canvas.drawRect(
-            pad.toFloat(),
-            pad.toFloat(),
-            (pad + working.width).toFloat(),
-            (pad + working.height).toFloat(),
-            borderPaint,
-        )
-        if (working !== src) working.recycle()
-        return out
+        return working
     }
 
     fun dispose() {

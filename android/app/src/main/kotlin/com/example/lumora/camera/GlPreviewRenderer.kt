@@ -64,9 +64,14 @@ class GlPreviewRenderer(
     private var focusCenterY = 0.5f
     @Volatile
     private var frameAspect = 0f // 0 = full, >0 = target width/height ratio
+    @Volatile
+    private var digitalZoom = 1f
+    @Volatile
+    private var totalZoom = 1f
     var onHistogramSample: ((FloatArray) -> Unit)? = null
 
     private var uTexMatrixLoc = -1
+    private var uFragTexMatrixLoc = -1
     private var uCameraTexLoc = -1
     private var uLutTexLoc = -1
     private var uLutIntensityLoc = -1
@@ -77,6 +82,9 @@ class GlPreviewRenderer(
     private var uFocusCenterLoc = -1
     private var uFrameAspectLoc = -1
     private var uOutputAspectLoc = -1
+    private var uDigitalZoomLoc = -1
+    private var uTotalZoomLoc = -1
+    private var uShowPipLoc = -1
     private var uTexelSizeLoc = -1
     private var lastHistTimeMs = 0L
     private val histReadBuffer: ByteBuffer = ByteBuffer.allocateDirect(32 * 32 * 4)
@@ -171,6 +179,11 @@ class GlPreviewRenderer(
         frameAspect = aspect
     }
 
+    fun setZoomState(digital: Float, total: Float) {
+        digitalZoom = digital.coerceIn(1f, 50f)
+        totalZoom = total.coerceIn(1f, 50f)
+    }
+
     fun attachRecordingSurface(surface: Surface?) {
         val latch = CountDownLatch(1)
         handler.post {
@@ -236,6 +249,7 @@ class GlPreviewRenderer(
         GLES30.glUseProgram(program)
 
         GLES30.glUniformMatrix4fv(uTexMatrixLoc, 1, false, texMatrix, 0)
+        GLES30.glUniformMatrix4fv(uFragTexMatrixLoc, 1, false, texMatrix, 0)
         GLES30.glUniform1f(uLutIntensityLoc, lutIntensity)
         GLES30.glUniform1f(uFocusPeakingLoc, if (applyAssists && focusPeakingEnabled) 1f else 0f)
         GLES30.glUniform1f(uZebraLoc, if (applyAssists && zebraEnabled) 1f else 0f)
@@ -243,6 +257,9 @@ class GlPreviewRenderer(
         GLES30.glUniform1f(uPortraitBokehLoc, if (portraitBokehEnabled) 1f else 0f)
         GLES30.glUniform2f(uFocusCenterLoc, focusCenterX, 1f - focusCenterY)
         GLES30.glUniform1f(uFrameAspectLoc, frameAspect)
+        GLES30.glUniform1f(uDigitalZoomLoc, digitalZoom)
+        GLES30.glUniform1f(uTotalZoomLoc, totalZoom)
+        GLES30.glUniform1f(uShowPipLoc, if (applyAssists && totalZoom >= 2.8f) 1f else 0f)
         GLES30.glUniform1f(
             uOutputAspectLoc,
             outputWidth.toFloat() / maxOf(1, outputHeight).toFloat(),
@@ -359,6 +376,7 @@ class GlPreviewRenderer(
             GLES30.glDeleteShader(fs)
         }
         uTexMatrixLoc = GLES30.glGetUniformLocation(program, "uTexMatrix")
+        uFragTexMatrixLoc = GLES30.glGetUniformLocation(program, "uFragTexMatrix")
         uCameraTexLoc = GLES30.glGetUniformLocation(program, "uCameraTex")
         uLutTexLoc = GLES30.glGetUniformLocation(program, "uLutTex")
         uLutIntensityLoc = GLES30.glGetUniformLocation(program, "uLutIntensity")
@@ -369,6 +387,9 @@ class GlPreviewRenderer(
         uFocusCenterLoc = GLES30.glGetUniformLocation(program, "uFocusCenter")
         uFrameAspectLoc = GLES30.glGetUniformLocation(program, "uFrameAspect")
         uOutputAspectLoc = GLES30.glGetUniformLocation(program, "uOutputAspect")
+        uDigitalZoomLoc = GLES30.glGetUniformLocation(program, "uDigitalZoom")
+        uTotalZoomLoc = GLES30.glGetUniformLocation(program, "uTotalZoom")
+        uShowPipLoc = GLES30.glGetUniformLocation(program, "uShowPip")
         uTexelSizeLoc = GLES30.glGetUniformLocation(program, "uTexelSize")
 
         val textures = IntArray(2)
@@ -480,11 +501,13 @@ class GlPreviewRenderer(
 layout(location = 0) in vec2 aPos;
 layout(location = 1) in vec2 aTexCoord;
 uniform mat4 uTexMatrix;
+uniform float uDigitalZoom;
 out vec2 vTexCoord;
 out vec2 vScreenCoord;
 void main() {
   gl_Position = vec4(aPos, 0.0, 1.0);
-  vTexCoord = (uTexMatrix * vec4(aTexCoord, 0.0, 1.0)).xy;
+  vec2 zoomedCoord = ((aTexCoord - 0.5) / max(uDigitalZoom, 1.0)) + 0.5;
+  vTexCoord = (uTexMatrix * vec4(zoomedCoord, 0.0, 1.0)).xy;
   vScreenCoord = aTexCoord;
 }
 """
@@ -495,6 +518,7 @@ precision mediump float;
 precision mediump sampler3D;
 uniform samplerExternalOES uCameraTex;
 uniform sampler3D uLutTex;
+uniform mat4 uFragTexMatrix;
 uniform float uLutIntensity;
 uniform float uFocusPeaking;
 uniform float uZebra;
@@ -503,6 +527,8 @@ uniform float uPortraitBokeh;
 uniform vec2 uFocusCenter;
 uniform float uFrameAspect;
 uniform float uOutputAspect;
+uniform float uTotalZoom;
+uniform float uShowPip;
 uniform vec2 uTexelSize;
 in vec2 vTexCoord;
 in vec2 vScreenCoord;
@@ -513,6 +539,31 @@ float luma(vec3 c) {
 }
 
 void main() {
+  // Live 1x Wide Picture-in-Picture Minimap in top-right when zoomed >= 2.8x
+  if (uShowPip > 0.5 &&
+      vScreenCoord.x >= 0.70 && vScreenCoord.x <= 0.95 &&
+      vScreenCoord.y >= 0.65 && vScreenCoord.y <= 0.87) {
+    vec2 pipUv = vec2((vScreenCoord.x - 0.70) / 0.25, (vScreenCoord.y - 0.65) / 0.22);
+    float borderX = (vScreenCoord.x < 0.704 || vScreenCoord.x > 0.946) ? 1.0 : 0.0;
+    float borderY = (vScreenCoord.y < 0.654 || vScreenCoord.y > 0.866) ? 1.0 : 0.0;
+    if (borderX > 0.5 || borderY > 0.5) {
+      fragColor = vec4(1.0, 1.0, 1.0, 0.9);
+      return;
+    }
+    vec2 wideCoord = (uFragTexMatrix * vec4(pipUv, 0.0, 1.0)).xy;
+    vec3 pipColor = texture(uCameraTex, wideCoord).rgb;
+    float halfBox = clamp(0.5 / max(uTotalZoom, 1.0), 0.025, 0.45);
+    vec2 distC = abs(pipUv - vec2(0.5, 0.5));
+    bool onTargetBox =
+        (distC.x <= halfBox && distC.y <= halfBox) &&
+        (distC.x >= halfBox - 0.025 || distC.y >= halfBox - 0.025);
+    if (onTargetBox) {
+      pipColor = vec3(0.95, 0.82, 0.48);
+    }
+    fragColor = vec4(pipColor, 1.0);
+    return;
+  }
+
   if (uFrameAspect > 0.05) {
     if (uFrameAspect > uOutputAspect) {
       float targetH = uOutputAspect / uFrameAspect;
