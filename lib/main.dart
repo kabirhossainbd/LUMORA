@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -17,6 +18,7 @@ import 'ui/widgets/media_sheet.dart';
 import 'ui/widgets/pro_wheel.dart';
 import 'ui/widgets/settings_screen.dart';
 import 'ui/widgets/shutter_button.dart';
+import 'ui/widgets/zoom_arc_wheel.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -42,7 +44,7 @@ class LumoraApp extends StatelessWidget {
   }
 }
 
-enum _CaptureMode { photo, video, pro }
+enum _CaptureMode { photo, video, pro, portrait, night, macro, slowMo }
 
 class LumoraHomePage extends StatefulWidget {
   const LumoraHomePage({super.key, required this.cameraClient});
@@ -91,7 +93,22 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
   Timer? _focusReticleTimer;
   String? _statusBanner;
   Timer? _statusBannerTimer;
-  DateTime _lastControlSentAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  bool _focusPeaking = false;
+  bool _zebras = false;
+  bool _falseColor = false;
+  bool _showHistogram = false;
+  bool _showLevel = false;
+  bool _aeLocked = false;
+  bool _stabilization = false;
+  bool _showZoomArc = false;
+  double _evValue = 0.0;
+  int _frameGuideIndex = 0; // 0: FULL, 1: 16:9, 2: 2.39:1, 3: 4:3
+  final ValueNotifier<double> _rollNotifier = ValueNotifier<double>(0.0);
+  final ValueNotifier<List<double>> _histogramNotifier =
+      ValueNotifier<List<double>>(const []);
+  final ValueNotifier<double> _audioLevelNotifier = ValueNotifier<double>(0.0);
+  final ValueNotifier<double> _zoomNotifier = ValueNotifier<double>(1.0);
 
   ThermalTelemetry _thermal = const ThermalTelemetry(
     level: 'nominal',
@@ -108,7 +125,17 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
     _telemetrySub = widget.cameraClient.telemetryStream.listen(
       (t) {
         if (!mounted) return;
-        setState(() => _thermal = t);
+        _rollNotifier.value = t.rollDeg;
+        if (t.histogram != null) {
+          _histogramNotifier.value = t.histogram!;
+        }
+        if (t.audioLevel != null) {
+          _audioLevelNotifier.value = t.audioLevel!;
+        }
+        if (t.level != _thermal.level ||
+            t.isThrottlingRecommended != _thermal.isThrottlingRecommended) {
+          setState(() => _thermal = t);
+        }
       },
       onError: (_) {},
     );
@@ -127,6 +154,10 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
     _focusReticleTimer?.cancel();
     _statusBannerTimer?.cancel();
     _telemetrySub?.cancel();
+    _rollNotifier.dispose();
+    _histogramNotifier.dispose();
+    _audioLevelNotifier.dispose();
+    _zoomNotifier.dispose();
     widget.cameraClient.stopPreview();
     super.dispose();
   }
@@ -241,9 +272,125 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
 
   Future<void> _setZoomLevel(double zoom) async {
     HapticFeedback.selectionClick();
-    await widget.cameraClient.setZoom(zoom);
+    final clamped = zoom.clamp(1.0, _selectedCamera?.maxZoom ?? 8.0);
+    _zoomNotifier.value = clamped;
+    await widget.cameraClient.setZoom(clamped);
     if (!mounted) return;
-    setState(() => _zoom = zoom);
+    setState(() => _zoom = clamped);
+  }
+
+  void _onArcZoomChanged(double zoom) {
+    _zoom = zoom;
+    _zoomNotifier.value = zoom;
+    widget.cameraClient.setZoom(zoom);
+  }
+
+  Future<void> _syncAssists() async {
+    await widget.cameraClient.setAssists(
+      focusPeaking: _focusPeaking,
+      zebras: _zebras,
+      falseColor: _falseColor,
+      histogram: _showHistogram,
+    );
+  }
+
+  Future<void> _toggleFocusPeaking() async {
+    HapticFeedback.selectionClick();
+    setState(() => _focusPeaking = !_focusPeaking);
+    await _syncAssists();
+  }
+
+  Future<void> _toggleZebras() async {
+    HapticFeedback.selectionClick();
+    setState(() => _zebras = !_zebras);
+    await _syncAssists();
+  }
+
+  Future<void> _toggleFalseColor() async {
+    HapticFeedback.selectionClick();
+    setState(() => _falseColor = !_falseColor);
+    await _syncAssists();
+  }
+
+  Future<void> _toggleHistogram() async {
+    HapticFeedback.selectionClick();
+    setState(() => _showHistogram = !_showHistogram);
+    await _syncAssists();
+  }
+
+  Future<void> _toggleStabilization() async {
+    HapticFeedback.selectionClick();
+    final next = !_stabilization;
+    setState(() => _stabilization = next);
+    await widget.cameraClient.setStabilization(next);
+  }
+
+  void _toggleLevel() {
+    HapticFeedback.selectionClick();
+    setState(() => _showLevel = !_showLevel);
+  }
+
+  Future<void> _toggleAeLock() async {
+    HapticFeedback.selectionClick();
+    final next = !_aeLocked;
+    setState(() => _aeLocked = next);
+    await widget.cameraClient.setExposureLock(next);
+  }
+
+  Future<void> _cycleFrameGuide() async {
+    HapticFeedback.selectionClick();
+    final next = (_frameGuideIndex + 1) % 4;
+    setState(() => _frameGuideIndex = next);
+    final aspect = switch (next) {
+      1 => 9.0 / 16.0,
+      2 => 1.0 / 2.39,
+      3 => 3.0 / 4.0,
+      _ => 0.0,
+    };
+    await widget.cameraClient.setFrameAspect(aspect);
+  }
+
+  Future<void> _applyCaptureMode(LumoraCameraMode m) async {
+    final prev = _mode;
+    final next = switch (m) {
+      LumoraCameraMode.video => _CaptureMode.video,
+      LumoraCameraMode.pro => _CaptureMode.pro,
+      LumoraCameraMode.portrait => _CaptureMode.portrait,
+      LumoraCameraMode.night => _CaptureMode.night,
+      LumoraCameraMode.macro => _CaptureMode.macro,
+      LumoraCameraMode.slowMo => _CaptureMode.slowMo,
+      _ => _CaptureMode.photo,
+    };
+    setState(() {
+      _mode = next;
+      _showProWheel = next == _CaptureMode.pro;
+    });
+
+    await widget.cameraClient.setPortraitBokeh(next == _CaptureMode.portrait);
+    if (next == _CaptureMode.night) {
+      await widget.cameraClient.setExposureEv(1.0);
+      _showToast('Night Mode: Low-light + C++17 Denoise');
+    } else if (prev == _CaptureMode.night) {
+      await widget.cameraClient.setExposureEv(0.0);
+    }
+
+    if (next == _CaptureMode.macro) {
+      final minFocus = _selectedCamera?.minimumFocusDistanceDiopters ?? 0.0;
+      if (minFocus > 0) {
+        await widget.cameraClient.setManualControls(
+          focusDistanceDiopters: minFocus * 0.85,
+        );
+        _showToast('Macro Close-Focus locked');
+      }
+    } else if (prev == _CaptureMode.macro) {
+      await widget.cameraClient.setManualControls(resetAll: true);
+    }
+
+    if (next == _CaptureMode.slowMo) {
+      _showToast('Slow Motion: 60fps High-Speed Video');
+    } else if (next == _CaptureMode.portrait) {
+      _showToast('Portrait Bokeh: Tap subject to focus');
+    }
   }
 
   Future<void> _selectLut(int index) async {
@@ -267,7 +414,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
   }
 
   Future<void> _onShutterPressed() async {
-    if (_mode == _CaptureMode.video) {
+    if (_mode == _CaptureMode.video || _mode == _CaptureMode.slowMo) {
       await _toggleRecording();
       return;
     }
@@ -295,8 +442,30 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
   Future<void> _capturePhoto() async {
     final useRaw = _captureRaw && (_selectedCamera?.supportsRaw ?? false);
     try {
-      final photo = await widget.cameraClient.capturePhoto(captureRaw: useRaw);
+      final photo = await widget.cameraClient.capturePhoto(
+        captureRaw: useRaw,
+      );
       if (!mounted) return;
+      if (_mode == _CaptureMode.night && !useRaw) {
+        unawaited(
+          widget.cameraClient.processPhoto(
+            originalPath: photo.originalPath,
+            recipe: const ImageEditRecipe(
+              shadows: 0.25,
+              denoiseStrength: 0.45,
+              sharpenAmount: 0.15,
+            ),
+          ).catchError(
+            (_) => ProcessedPhotoResult(
+              originalPath: photo.originalPath,
+              processedPath: photo.originalPath,
+              sidecarPath: '',
+              width: photo.width,
+              height: photo.height,
+            ),
+          ),
+        );
+      }
       final item = SessionMediaItem(
         path: photo.originalPath,
         title:
@@ -374,11 +543,16 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
         }
         _showToast('Video saved to Gallery (${video.durationMs} ms)');
       } else {
+        final useSlowMo = _mode == _CaptureMode.slowMo;
         final config = VideoRecordingConfig(
-          fps: _thermal.isThrottlingRecommended ? 24 : _selectedVideoFps,
-          bitrate: _thermal.isThrottlingRecommended
-              ? 8000000
-              : _selectedVideoBitrate,
+          fps: useSlowMo
+              ? 60
+              : (_thermal.isThrottlingRecommended ? 24 : _selectedVideoFps),
+          bitrate: useSlowMo
+              ? 24000000
+              : (_thermal.isThrottlingRecommended
+                  ? 8000000
+                  : _selectedVideoBitrate),
         );
         await widget.cameraClient.startRecording(config: config);
         if (!mounted) return;
@@ -437,22 +611,21 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
   }
 
   void _onProWheelChanged({
+    double? ev,
     double? iso,
     double? shutterNs,
     double? wbKelvin,
     double? focusDiopters,
   }) {
-    setState(() {
-      if (iso != null) _isoValue = iso;
-      if (shutterNs != null) _shutterNs = shutterNs;
-      if (wbKelvin != null) _wbKelvin = wbKelvin;
-      if (focusDiopters != null) _focusValue = focusDiopters;
-    });
-    final now = DateTime.now();
-    if (now.difference(_lastControlSentAt).inMilliseconds < 90) {
+    if (ev != null) {
+      _evValue = ev;
+      widget.cameraClient.setExposureEv(ev);
       return;
     }
-    _lastControlSentAt = now;
+    if (iso != null) _isoValue = iso;
+    if (shutterNs != null) _shutterNs = shutterNs;
+    if (wbKelvin != null) _wbKelvin = wbKelvin;
+    if (focusDiopters != null) _focusValue = focusDiopters;
     widget.cameraClient.setManualControls(
       iso: iso?.round(),
       exposureTimeNs: shutterNs?.round(),
@@ -467,6 +640,9 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
       MaterialPageRoute<void>(
         builder: (_) => LumoraSettingsScreen(
           gridEnabled: _showGrid,
+          focusPeakingEnabled: _focusPeaking,
+          zebrasEnabled: _zebras,
+          levelEnabled: _showLevel,
           captureRaw: _captureRaw,
           supportsRaw: cam?.supportsRaw ?? false,
           supports60Fps:
@@ -477,6 +653,21 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
           platformInfo: _platformInfo,
           report: _report,
           onGridChanged: (v) => setState(() => _showGrid = v),
+          onFocusPeakingChanged: (v) {
+            setState(() => _focusPeaking = v);
+            widget.cameraClient.setAssists(
+              focusPeaking: v,
+              zebras: _zebras,
+            );
+          },
+          onZebrasChanged: (v) {
+            setState(() => _zebras = v);
+            widget.cameraClient.setAssists(
+              focusPeaking: _focusPeaking,
+              zebras: v,
+            );
+          },
+          onLevelChanged: (v) => setState(() => _showLevel = v),
           onRawChanged: (v) => setState(() => _captureRaw = v),
           onVideoPresetChanged: (fps, bitrate) => setState(() {
             _selectedVideoFps = fps;
@@ -750,14 +941,8 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
       return const Center(child: Text('No camera hardware detected.'));
     }
 
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 6),
-      decoration: BoxDecoration(
-        color: Colors.black,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: LumoraColors.hairline),
-      ),
-      clipBehavior: Clip.antiAlias,
+    return ColoredBox(
+      color: Colors.black,
       child: _preview == null
           ? Center(
               child: FilledButton.icon(
@@ -770,105 +955,263 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                 label: Text('Start Preview (${cam.facing.toUpperCase()})'),
               ),
             )
-          : Stack(
-              fit: StackFit.expand,
-              children: [
-                Center(
-                  child: AspectRatio(
-                    aspectRatio: _preview!.width / _preview!.height,
-                    child: LayoutBuilder(
-                      builder: (context, constraints) {
-                        return GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTapDown: (details) {
-                            HapticFeedback.selectionClick();
-                            final nx = (details.localPosition.dx /
-                                    constraints.maxWidth)
-                                .clamp(0.0, 1.0);
-                            final ny = (details.localPosition.dy /
-                                    constraints.maxHeight)
-                                .clamp(0.0, 1.0);
-                            widget.cameraClient.setFocusPoint(x: nx, y: ny);
-                            _focusReticleTimer?.cancel();
-                            setState(() {
-                              _focusReticleNormalized = Offset(nx, ny);
-                              _showFocusReticle = true;
-                            });
-                            _focusReticleTimer = Timer(
-                              const Duration(milliseconds: 1200),
-                              () {
-                                if (!mounted) return;
-                                setState(() => _showFocusReticle = false);
-                              },
-                            );
+          : LayoutBuilder(
+              builder: (context, constraints) {
+                final viewW = constraints.maxWidth;
+                final viewH = constraints.maxHeight;
+                final previewW = _preview!.width.toDouble();
+                final previewH = _preview!.height.toDouble();
+                final scale = (viewW / previewW) > (viewH / previewH)
+                    ? (viewW / previewW)
+                    : (viewH / previewH);
+                final scaledW = previewW * scale;
+                final scaledH = previewH * scale;
+                final cropX = (scaledW - viewW) / 2.0;
+                final cropY = (scaledH - viewH) / 2.0;
+
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTapDown: (details) {
+                        HapticFeedback.selectionClick();
+                        final tapX = details.localPosition.dx;
+                        final tapY = details.localPosition.dy;
+                        final sensorX =
+                            ((tapX + cropX) / scaledW).clamp(0.0, 1.0);
+                        final sensorY =
+                            ((tapY + cropY) / scaledH).clamp(0.0, 1.0);
+                        widget.cameraClient.setFocusPoint(
+                          x: sensorX,
+                          y: sensorY,
+                        );
+                        _focusReticleTimer?.cancel();
+                        setState(() {
+                          _focusReticleNormalized = Offset(
+                            (tapX / viewW).clamp(0.0, 1.0),
+                            (tapY / viewH).clamp(0.0, 1.0),
+                          );
+                          _showFocusReticle = true;
+                        });
+                        _focusReticleTimer = Timer(
+                          const Duration(milliseconds: 1200),
+                          () {
+                            if (!mounted) return;
+                            setState(() => _showFocusReticle = false);
                           },
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              if (_mockPreviewActive)
-                                Container(
-                                  decoration: const BoxDecoration(
-                                    gradient: LinearGradient(
-                                      begin: Alignment.topCenter,
-                                      end: Alignment.bottomCenter,
-                                      colors: [
-                                        Color(0xFF1A2236),
-                                        Color(0xFF0D111A),
-                                      ],
-                                    ),
-                                  ),
-                                  child: const Center(
-                                    child: Text(
-                                      'LUMORA UI PROTOTYPE PREVIEW',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        letterSpacing: 2.0,
-                                        color: LumoraColors.textSecondary,
-                                      ),
-                                    ),
-                                  ),
-                                )
-                              else
-                                Texture(textureId: _preview!.textureId),
-                              if (_showGrid)
-                                IgnorePointer(
-                                  child: CustomPaint(
-                                    painter: _RuleOfThirdsPainter(),
-                                  ),
-                                ),
-                              if (_focusReticleNormalized != null)
-                                Positioned(
-                                  left:
-                                      _focusReticleNormalized!.dx *
-                                          constraints.maxWidth -
-                                      28,
-                                  top:
-                                      _focusReticleNormalized!.dy *
-                                          constraints.maxHeight -
-                                      28,
-                                  child: IgnorePointer(
-                                    child: FocusReticle(
-                                      visible: _showFocusReticle,
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
                         );
                       },
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          if (_mockPreviewActive)
+                            Container(
+                              decoration: const BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [
+                                    Color(0xFF1A2236),
+                                    Color(0xFF0D111A),
+                                  ],
+                                ),
+                              ),
+                              child: const Center(
+                                child: Text(
+                                  'LUMORA UI PROTOTYPE PREVIEW',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    letterSpacing: 2.0,
+                                    color: LumoraColors.textSecondary,
+                                  ),
+                                ),
+                              ),
+                            )
+                          else
+                            ClipRect(
+                              child: FittedBox(
+                                fit: BoxFit.cover,
+                                child: SizedBox(
+                                  width: previewW,
+                                  height: previewH,
+                                  child: RepaintBoundary(
+                                    child: Texture(
+                                      textureId: _preview!.textureId,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          if (_frameGuideIndex != 0)
+                            IgnorePointer(
+                              child: CustomPaint(
+                                painter: _FrameGuidePainter(
+                                  guideIndex: _frameGuideIndex,
+                                ),
+                              ),
+                            ),
+                          if (_showGrid)
+                            IgnorePointer(
+                              child: CustomPaint(
+                                painter: _RuleOfThirdsPainter(),
+                              ),
+                            ),
+                          if (_showLevel)
+                            IgnorePointer(
+                              child: RepaintBoundary(
+                                child: CustomPaint(
+                                  painter: _HorizonLevelPainter(
+                                    rollListenable: _rollNotifier,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          if (_focusReticleNormalized != null)
+                            Positioned(
+                              left: _focusReticleNormalized!.dx * viewW - 28,
+                              top: _focusReticleNormalized!.dy * viewH - 28,
+                              child: IgnorePointer(
+                                child: FocusReticle(
+                                  visible: _showFocusReticle,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
-                  ),
-                ),
+                    // Pro Assists Strip (Focus Peaking, Zebras, Horizon Level, AE Lock, Frame Guides)
+                    Positioned(
+                      top: 10,
+                      left: 12,
+                      right: 12,
+                      child: Center(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.48),
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.10),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _AssistPill(
+                                  label: 'PEAK',
+                                  active: _focusPeaking,
+                                  onTap: _toggleFocusPeaking,
+                                ),
+                                const SizedBox(width: 4),
+                                _AssistPill(
+                                  label: 'ZEBRA',
+                                  active: _zebras,
+                                  onTap: _toggleZebras,
+                                ),
+                                const SizedBox(width: 4),
+                                _AssistPill(
+                                  label: 'FALSE',
+                                  active: _falseColor,
+                                  onTap: _toggleFalseColor,
+                                ),
+                                const SizedBox(width: 4),
+                                _AssistPill(
+                                  label: 'HIST',
+                                  active: _showHistogram,
+                                  onTap: _toggleHistogram,
+                                ),
+                                const SizedBox(width: 4),
+                                _AssistPill(
+                                  label: 'LEVEL',
+                                  active: _showLevel,
+                                  onTap: _toggleLevel,
+                                ),
+                                const SizedBox(width: 4),
+                                _AssistPill(
+                                  label: 'AE-L',
+                                  active: _aeLocked,
+                                  onTap: _toggleAeLock,
+                                ),
+                                const SizedBox(width: 4),
+                                _AssistPill(
+                                  label: 'STAB',
+                                  active: _stabilization,
+                                  onTap: _toggleStabilization,
+                                ),
+                                const SizedBox(width: 4),
+                                _AssistPill(
+                                  label: switch (_frameGuideIndex) {
+                                    1 => '16:9',
+                                    2 => '2.39:1',
+                                    3 => '4:3',
+                                    _ => 'FULL',
+                                  },
+                                  active: _frameGuideIndex != 0,
+                                  onTap: _cycleFrameGuide,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Positioned(
+                      top: 52,
+                      left: 12,
+                      child: IgnorePointer(
+                        child: RepaintBoundary(
+                          child: ValueListenableBuilder<double>(
+                            valueListenable: _zoomNotifier,
+                            builder: (context, z, _) {
+                              if (z < 2.8) return const SizedBox.shrink();
+                              return _TelephotoPipMinimap(zoom: z);
+                            },
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (_showHistogram)
+                      Positioned(
+                        top: 52,
+                        right: 12,
+                        child: IgnorePointer(
+                          child: RepaintBoundary(
+                            child: Container(
+                              width: 112,
+                              height: 48,
+                              padding: const EdgeInsets.all(6),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.62),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.14),
+                                ),
+                              ),
+                              child: CustomPaint(
+                                painter: _LiveHistogramPainter(
+                                  binsListenable: _histogramNotifier,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                 if (_isRecording)
                   Positioned(
-                    top: 14,
+                    top: 52,
                     left: 0,
                     right: 0,
                     child: Center(
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 12,
-                          vertical: 4,
+                          vertical: 5,
                         ),
                         decoration: BoxDecoration(
                           color: Colors.black87,
@@ -890,6 +1233,12 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                                 fontSize: 12,
                                 fontWeight: FontWeight.w700,
                                 fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            RepaintBoundary(
+                              child: _AudioVuMeter(
+                                levelListenable: _audioLevelNotifier,
                               ),
                             ),
                           ],
@@ -958,53 +1307,111 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                   bottom: 12,
                   left: 0,
                   right: 0,
-                  child: Center(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black54,
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: LumoraColors.hairline),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (final z in const [1.0, 2.0, 3.0])
-                            GestureDetector(
-                              onTap: () => _setZoomLevel(z),
-                              child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 160),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 4,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: (_zoom - z).abs() < 0.1
-                                      ? LumoraColors.gold
-                                      : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(14),
-                                ),
-                                child: Text(
-                                  '${z.toInt()}x',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
-                                    color: (_zoom - z).abs() < 0.1
-                                        ? LumoraColors.obsidian
-                                        : LumoraColors.textPrimary,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_showZoomArc)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: LumoraZoomArcWheel(
+                            zoom: _zoom,
+                            maxZoom: cam.maxZoom,
+                            onZoomChanged: _onArcZoomChanged,
+                          ),
+                        ),
+                      Center(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black54,
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(color: LumoraColors.hairline),
+                          ),
+                          child: ValueListenableBuilder<double>(
+                            valueListenable: _zoomNotifier,
+                            builder: (context, activeZoom, _) {
+                              final stops = [
+                                1.0,
+                                2.0,
+                                if (cam.maxZoom >= 3.0) 3.0,
+                                if (cam.maxZoom >= 5.0) 5.0,
+                              ];
+                              return Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  for (final z in stops)
+                                    GestureDetector(
+                                      onTap: () => _setZoomLevel(z),
+                                      child: AnimatedContainer(
+                                        duration:
+                                            const Duration(milliseconds: 160),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 4,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: (activeZoom - z).abs() < 0.15
+                                              ? LumoraColors.gold
+                                              : Colors.transparent,
+                                          borderRadius:
+                                              BorderRadius.circular(14),
+                                        ),
+                                        child: Text(
+                                          '${z.toInt()}x',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            color: (activeZoom - z).abs() < 0.15
+                                                ? LumoraColors.obsidian
+                                                : LumoraColors.textPrimary,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  GestureDetector(
+                                    onTap: () {
+                                      HapticFeedback.selectionClick();
+                                      setState(
+                                        () => _showZoomArc = !_showZoomArc,
+                                      );
+                                    },
+                                    child: Container(
+                                      margin: const EdgeInsets.only(left: 2),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 4,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: _showZoomArc
+                                            ? LumoraColors.gold
+                                                .withValues(alpha: 0.22)
+                                            : Colors.transparent,
+                                        borderRadius: BorderRadius.circular(14),
+                                      ),
+                                      child: Icon(
+                                        Icons.straighten_rounded,
+                                        size: 14,
+                                        color: _showZoomArc
+                                            ? LumoraColors.gold
+                                            : LumoraColors.textSecondary,
+                                      ),
+                                    ),
                                   ),
-                                ),
-                              ),
-                            ),
-                        ],
+                                ],
+                              );
+                            },
+                          ),
+                        ),
                       ),
-                    ),
+                    ],
                   ),
                 ),
               ],
+            );
+              },
             ),
     );
   }
@@ -1028,6 +1435,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
             LumoraProWheel(
               camera: cam,
               previewActive: _preview != null,
+              ev: _evValue,
               iso: _isoValue ?? (cam.isoRange?[0].toDouble() ?? 100),
               shutterNs: _shutterNs,
               wbKelvin: _wbKelvin,
@@ -1121,7 +1529,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                     ? null
                     : () {
                         HapticFeedback.selectionClick();
-                        setState(() => _mode = _CaptureMode.photo);
+                        _applyCaptureMode(LumoraCameraMode.photo);
                       },
               ),
               _ModeTab(
@@ -1131,7 +1539,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                     ? null
                     : () {
                         HapticFeedback.selectionClick();
-                        setState(() => _mode = _CaptureMode.video);
+                        _applyCaptureMode(LumoraCameraMode.video);
                       },
               ),
               _ModeTab(
@@ -1141,33 +1549,40 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                     ? null
                     : () {
                         HapticFeedback.selectionClick();
-                        setState(() {
-                          _mode = _CaptureMode.pro;
-                          _showProWheel = true;
-                        });
+                        _applyCaptureMode(LumoraCameraMode.pro);
                       },
               ),
               _ModeTab(
-                label: 'More',
-                selected: false,
+                label: switch (_mode) {
+                  _CaptureMode.portrait => 'Portrait',
+                  _CaptureMode.night => 'Night',
+                  _CaptureMode.macro => 'Macro',
+                  _CaptureMode.slowMo => 'Slow-Mo',
+                  _ => 'More',
+                },
+                selected: _mode == _CaptureMode.portrait ||
+                    _mode == _CaptureMode.night ||
+                    _mode == _CaptureMode.macro ||
+                    _mode == _CaptureMode.slowMo,
                 onTap: _isRecording
                     ? null
                     : () => showModeSelectorSheet(
                           context,
-                          activeMode: _mode == _CaptureMode.video
-                              ? LumoraCameraMode.video
-                              : (_mode == _CaptureMode.pro
-                                  ? LumoraCameraMode.pro
-                                  : LumoraCameraMode.photo),
-                          onSelectMode: (m) {
-                            setState(() {
-                              _mode = m == LumoraCameraMode.video
-                                  ? _CaptureMode.video
-                                  : (m == LumoraCameraMode.pro
-                                      ? _CaptureMode.pro
-                                      : _CaptureMode.photo);
-                            });
+                          activeMode: switch (_mode) {
+                            _CaptureMode.video => LumoraCameraMode.video,
+                            _CaptureMode.pro => LumoraCameraMode.pro,
+                            _CaptureMode.portrait => LumoraCameraMode.portrait,
+                            _CaptureMode.night => LumoraCameraMode.night,
+                            _CaptureMode.macro => LumoraCameraMode.macro,
+                            _CaptureMode.slowMo => LumoraCameraMode.slowMo,
+                            _ => LumoraCameraMode.photo,
                           },
+                          supportsMacro:
+                              (cam?.minimumFocusDistanceDiopters ?? 0.0) > 0.0,
+                          supportsSlowMo: cam?.targetFpsRanges
+                                  .any((r) => r[1] >= 60) ??
+                              false,
+                          onSelectMode: _applyCaptureMode,
                         ),
               ),
             ],
@@ -1212,7 +1627,8 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                 ),
               ),
               LumoraShutterButton(
-                isVideoMode: _mode == _CaptureMode.video,
+                isVideoMode: _mode == _CaptureMode.video ||
+                    _mode == _CaptureMode.slowMo,
                 isRecording: _isRecording,
                 enabled: _preview != null,
                 onTap: _onShutterPressed,
@@ -1299,4 +1715,275 @@ class _RuleOfThirdsPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+class _AssistPill extends StatelessWidget {
+  const _AssistPill({
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        decoration: BoxDecoration(
+          color: active
+              ? LumoraColors.gold
+              : Colors.white.withValues(alpha: 0.06),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 10,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.6,
+            color: active ? LumoraColors.obsidian : LumoraColors.textPrimary,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FrameGuidePainter extends CustomPainter {
+  _FrameGuidePainter({required this.guideIndex});
+
+  final int guideIndex;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final targetAspect = switch (guideIndex) {
+      1 => 9.0 / 16.0,
+      2 => 1.0 / 2.39,
+      3 => 3.0 / 4.0,
+      _ => size.width / size.height,
+    };
+
+    double guideW = size.width;
+    double guideH = guideW / targetAspect;
+    if (guideH > size.height) {
+      guideH = size.height;
+      guideW = guideH * targetAspect;
+    }
+
+    final left = (size.width - guideW) / 2;
+    final top = (size.height - guideH) / 2;
+    final guideRect = Rect.fromLTWH(left, top, guideW, guideH);
+
+    final outerPath = Path()
+      ..addRect(Offset.zero & size)
+      ..addRect(guideRect)
+      ..fillType = PathFillType.evenOdd;
+
+    canvas.drawPath(
+      outerPath,
+      Paint()..color = Colors.black.withValues(alpha: 0.52),
+    );
+    canvas.drawRect(
+      guideRect,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0
+        ..color = LumoraColors.gold.withValues(alpha: 0.72),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _FrameGuidePainter oldDelegate) =>
+      oldDelegate.guideIndex != guideIndex;
+}
+
+class _HorizonLevelPainter extends CustomPainter {
+  _HorizonLevelPainter({required this.rollListenable})
+      : super(repaint: rollListenable);
+
+  final ValueNotifier<double> rollListenable;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final deg = rollListenable.value;
+    final isLevel = deg.abs() < 1.2;
+    final color = isLevel
+        ? LumoraColors.gold
+        : Colors.white.withValues(alpha: 0.75);
+
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = isLevel ? 2.0 : 1.4
+      ..strokeCap = StrokeCap.round;
+
+    // Fixed reference ticks left & right
+    canvas.drawLine(
+      Offset(center.dx - 52, center.dy),
+      Offset(center.dx - 38, center.dy),
+      paint,
+    );
+    canvas.drawLine(
+      Offset(center.dx + 38, center.dy),
+      Offset(center.dx + 52, center.dy),
+      paint,
+    );
+
+    // Rotating horizon bar
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(-deg * math.pi / 180.0);
+    canvas.drawLine(const Offset(-32, 0), const Offset(-8, 0), paint);
+    canvas.drawLine(const Offset(8, 0), const Offset(32, 0), paint);
+    canvas.drawCircle(Offset.zero, 2.2, Paint()..color = color);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _HorizonLevelPainter oldDelegate) => false;
+}
+
+class _LiveHistogramPainter extends CustomPainter {
+  _LiveHistogramPainter({required this.binsListenable})
+      : super(repaint: binsListenable);
+
+  final ValueNotifier<List<double>> binsListenable;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bins = binsListenable.value;
+    if (bins.isEmpty) {
+      final linePaint = Paint()
+        ..color = LumoraColors.gold.withValues(alpha: 0.35)
+        ..strokeWidth = 1.0;
+      canvas.drawLine(
+        Offset(0, size.height - 2),
+        Offset(size.width, size.height - 2),
+        linePaint,
+      );
+      return;
+    }
+
+    final barW = size.width / bins.length;
+    final fillPaint = Paint()
+      ..color = LumoraColors.gold.withValues(alpha: 0.78);
+    for (var i = 0; i < bins.length; i++) {
+      final h = (bins[i].clamp(0.0, 1.0) * size.height).clamp(1.5, size.height);
+      canvas.drawRect(
+        Rect.fromLTWH(
+          i * barW,
+          size.height - h,
+          (barW - 0.6).clamp(1.0, barW),
+          h,
+        ),
+        fillPaint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _LiveHistogramPainter oldDelegate) => false;
+}
+
+class _AudioVuMeter extends StatelessWidget {
+  const _AudioVuMeter({required this.levelListenable});
+
+  final ValueNotifier<double> levelListenable;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<double>(
+      valueListenable: levelListenable,
+      builder: (context, level, _) {
+        const bars = 8;
+        final activeBars = (level * bars).round().clamp(0, bars);
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: List.generate(bars, (i) {
+            final on = i < activeBars;
+            final color = i >= 6
+                ? LumoraColors.crimson
+                : (i >= 4 ? LumoraColors.gold : LumoraColors.emerald);
+            return Container(
+              width: 3,
+              height: 8,
+              margin: const EdgeInsets.only(right: 2),
+              decoration: BoxDecoration(
+                color: on ? color : Colors.white.withValues(alpha: 0.18),
+                borderRadius: BorderRadius.circular(1.5),
+              ),
+            );
+          }),
+        );
+      },
+    );
+  }
+}
+
+class _TelephotoPipMinimap extends StatelessWidget {
+  const _TelephotoPipMinimap({required this.zoom});
+
+  final double zoom;
+
+  @override
+  Widget build(BuildContext context) {
+    final frac = (1.0 / zoom.clamp(1.0, 20.0)).clamp(0.08, 0.85);
+    return Container(
+      width: 66,
+      height: 88,
+      padding: const EdgeInsets.all(6),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.62),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.18),
+        ),
+      ),
+      child: Column(
+        children: [
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, c) {
+                final boxW = c.maxWidth * frac;
+                final boxH = c.maxHeight * frac;
+                return Stack(
+                  children: [
+                    Center(
+                      child: Container(
+                        width: boxW,
+                        height: boxH,
+                        decoration: BoxDecoration(
+                          border: Border.all(
+                            color: LumoraColors.gold,
+                            width: 1.4,
+                          ),
+                          color: LumoraColors.gold.withValues(alpha: 0.12),
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            '${zoom.toStringAsFixed(1)}x',
+            style: const TextStyle(
+              fontSize: 9,
+              fontWeight: FontWeight.w700,
+              color: LumoraColors.gold,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

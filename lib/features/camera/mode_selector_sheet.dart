@@ -6,12 +6,12 @@ enum LumoraCameraMode {
   photo('Photo', 'High-res capture', Icons.photo_camera_outlined, true),
   pro('Pro', 'Manual sensor control', Icons.tune_rounded, true),
   video('Video', 'Hardware-encoded MP4', Icons.videocam_outlined, true),
-  portrait('Portrait', 'Depth bokeh mode', Icons.portrait_outlined, false),
-  night('Night', 'Multi-frame low light', Icons.nightlight_round, false),
-  slowMo('Slow Motion', 'High-FPS capture', Icons.slow_motion_video, false),
+  portrait('Portrait', 'Live GPU bokeh blur', Icons.portrait_outlined, true),
+  night('Night', 'Low-light + C++ denoise', Icons.nightlight_round, true),
+  slowMo('Slow Motion', '60fps high-speed MP4', Icons.slow_motion_video, true),
+  macro('Macro', 'Close-focus lens lock', Icons.filter_vintage_outlined, true),
   timeLapse('Time Lapse', 'Interval capture', Icons.timelapse, false),
-  panorama('Panorama', 'Wide stitch capture', Icons.panorama_outlined, false),
-  macro('Macro', 'Close-focus lens', Icons.filter_vintage_outlined, false);
+  panorama('Panorama', 'Wide stitch capture', Icons.panorama_outlined, false);
 
   const LumoraCameraMode(
     this.label,
@@ -30,6 +30,8 @@ Future<void> showModeSelectorSheet(
   BuildContext context, {
   required LumoraCameraMode activeMode,
   required ValueChanged<LumoraCameraMode> onSelectMode,
+  bool supportsMacro = false,
+  bool supportsSlowMo = false,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -70,7 +72,12 @@ Future<void> showModeSelectorSheet(
             itemBuilder: (ctx, i) {
               final mode = LumoraCameraMode.values[i];
               final selected = mode == activeMode;
-              final enabled = mode.isImplemented;
+              final hardwareSupported = switch (mode) {
+                LumoraCameraMode.macro => supportsMacro,
+                LumoraCameraMode.slowMo => supportsSlowMo,
+                _ => true,
+              };
+              final enabled = mode.isImplemented && hardwareSupported;
 
               return InkWell(
                 onTap: enabled

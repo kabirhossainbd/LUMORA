@@ -19,6 +19,7 @@ import android.hardware.camera2.params.RggbChannelVector
 import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
+import androidx.annotation.Keep
 import androidx.core.content.ContextCompat
 import io.flutter.view.TextureRegistry
 import java.io.File
@@ -60,6 +61,12 @@ class Camera2Engine(
 
     @Volatile
     private var sessionGeneration: Long = 0L
+
+    var onHistogramSample: ((FloatArray) -> Unit)? = null
+    var onAudioLevel: ((Float) -> Unit)? = null
+
+    @Volatile
+    private var activeFrameAspect: Float = 0f
 
     private var pendingIso: Int? = null
     private var pendingExposureNs: Long? = null
@@ -140,7 +147,9 @@ class Camera2Engine(
             inputHeight = chosenSize.height,
             outputWidth = outW,
             outputHeight = outH,
-        )
+        ).apply {
+            onHistogramSample = this@Camera2Engine.onHistogramSample
+        }
         renderer = glRenderer
         val previewSurface = glRenderer.initializeAndGetInputSurface()
 
@@ -261,6 +270,33 @@ class Camera2Engine(
         }
     }
 
+    @Keep
+    fun setManualControlsFfi(
+        iso: Int,
+        exposureTimeNs: Long,
+        focusDistance: Float,
+        wbKelvin: Float,
+        resetAll: Boolean,
+    ) {
+        setManualControls(
+            iso = if (iso >= 0) iso else null,
+            exposureTimeNs = if (exposureTimeNs >= 0L) exposureTimeNs else null,
+            focusDistance = if (focusDistance >= 0f) focusDistance else null,
+            wbKelvin = if (wbKelvin >= 0f) wbKelvin else null,
+            resetAll = resetAll,
+        )
+    }
+
+    @Keep
+    fun setZoomFfi(zoom: Float) {
+        setZoom(zoom)
+    }
+
+    @Keep
+    fun setFocusPointFfi(normX: Float, normY: Float) {
+        setFocusPoint(normX, normY)
+    }
+
     fun setManualControls(
         iso: Int?,
         exposureTimeNs: Long?,
@@ -357,6 +393,82 @@ class Camera2Engine(
         renderer?.updateLut(cubeText, intensity)
     }
 
+    fun setAssists(
+        focusPeaking: Boolean,
+        zebras: Boolean,
+        falseColor: Boolean = false,
+        histogram: Boolean = false,
+    ) {
+        renderer?.setAssists(focusPeaking, zebras, falseColor, histogram)
+    }
+
+    fun setPortraitBokeh(enabled: Boolean) {
+        renderer?.setPortraitBokeh(enabled)
+    }
+
+    fun setFrameAspect(aspect: Float) {
+        activeFrameAspect = aspect
+        renderer?.setFrameAspect(aspect)
+    }
+
+    fun setExposureEv(ev: Float) {
+        cameraHandler.post {
+            val session = captureSession ?: return@post
+            val builder = previewBuilder ?: return@post
+            val chars = activeCharacteristics ?: return@post
+            val range = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: return@post
+            val step = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: 0.333f
+            if (step <= 0f) return@post
+            val index = (ev / step).toInt().coerceIn(range.lower, range.upper)
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+            builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, index)
+            runCatching {
+                session.setRepeatingRequest(builder.build(), previewCaptureCallback, cameraHandler)
+            }
+        }
+    }
+
+    fun setStabilization(enabled: Boolean) {
+        cameraHandler.post {
+            val session = captureSession ?: return@post
+            val builder = previewBuilder ?: return@post
+            val chars = activeCharacteristics ?: return@post
+
+            val videoStabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+                ?: IntArray(0)
+            if (videoStabModes.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON)) {
+                builder.set(
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                    if (enabled) CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                    else CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF,
+                )
+            }
+            val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+                ?: IntArray(0)
+            if (oisModes.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)) {
+                builder.set(
+                    CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                    if (enabled) CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+                    else CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF,
+                )
+            }
+            runCatching {
+                session.setRepeatingRequest(builder.build(), previewCaptureCallback, cameraHandler)
+            }
+        }
+    }
+
+    fun setExposureLock(locked: Boolean) {
+        cameraHandler.post {
+            val session = captureSession ?: return@post
+            val builder = previewBuilder ?: return@post
+            builder.set(CaptureRequest.CONTROL_AE_LOCK, locked)
+            runCatching {
+                session.setRepeatingRequest(builder.build(), previewCaptureCallback, cameraHandler)
+            }
+        }
+    }
+
     fun setFlashMode(mode: String) {
         activeFlashMode = mode
         cameraHandler.post {
@@ -404,6 +516,7 @@ class Camera2Engine(
     }
 
     fun setFocusPoint(normX: Float, normY: Float) {
+        renderer?.setFocusCenter(normX, normY)
         cameraHandler.post {
             val session = captureSession ?: return@post
             val builder = previewBuilder ?: return@post
@@ -537,13 +650,31 @@ class Camera2Engine(
         reader.setOnImageAvailableListener({ r ->
             val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
             image.use {
-                imgW = it.width
-                imgH = it.height
                 val buffer = it.planes[0].buffer
                 val bytes = ByteArray(buffer.remaining())
                 buffer.get(bytes)
                 val outFile = File(context.filesDir, "lumora_${System.currentTimeMillis()}.jpg")
-                outFile.writeBytes(bytes)
+                if (activeFrameAspect > 0.05f) {
+                    val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    if (bmp != null) {
+                        val cropped = applyFrameCropAndBorder(bmp, activeFrameAspect, false)
+                        imgW = cropped.width
+                        imgH = cropped.height
+                        FileOutputStream(outFile).use { fos ->
+                            cropped.compress(android.graphics.Bitmap.CompressFormat.JPEG, 96, fos)
+                        }
+                        if (cropped !== bmp) cropped.recycle()
+                        bmp.recycle()
+                    } else {
+                        imgW = it.width
+                        imgH = it.height
+                        outFile.writeBytes(bytes)
+                    }
+                } else {
+                    imgW = it.width
+                    imgH = it.height
+                    outFile.writeBytes(bytes)
+                }
                 savedFile = outFile
             }
             latch.countDown()
@@ -601,7 +732,14 @@ class Camera2Engine(
         }
         Thread {
             runCatching {
-                val recorder = VideoRecorder(context, activeWidth, activeHeight, fps = fps, bitrate = bitrate)
+                val recorder = VideoRecorder(
+                    context,
+                    activeWidth,
+                    activeHeight,
+                    fps = fps,
+                    bitrate = bitrate,
+                    onAudioLevel = onAudioLevel,
+                )
                 val surface = recorder.start()
                 gl.attachRecordingSurface(surface)
                 videoRecorder = recorder
@@ -636,6 +774,54 @@ class Camera2Engine(
         renderer = null
         runCatching { textureEntry?.release() }
         textureEntry = null
+    }
+
+    private fun applyFrameCropAndBorder(
+        src: android.graphics.Bitmap,
+        targetAspect: Float,
+        cinemaBorder: Boolean,
+    ): android.graphics.Bitmap {
+        var working = src
+        if (targetAspect > 0.05f) {
+            val curAspect = src.width.toFloat() / maxOf(1, src.height).toFloat()
+            val cropW: Int
+            val cropH: Int
+            if (curAspect > targetAspect) {
+                cropH = src.height
+                cropW = (cropH * targetAspect).toInt().coerceIn(1, src.width)
+            } else {
+                cropW = src.width
+                cropH = (cropW / targetAspect).toInt().coerceIn(1, src.height)
+            }
+            val left = (src.width - cropW) / 2
+            val top = (src.height - cropH) / 2
+            working = android.graphics.Bitmap.createBitmap(src, left, top, cropW, cropH)
+        }
+        if (!cinemaBorder) return working
+
+        val pad = (minOf(working.width, working.height) * 0.035f).toInt().coerceAtLeast(16)
+        val out = android.graphics.Bitmap.createBitmap(
+            working.width + pad * 2,
+            working.height + pad * 2,
+            android.graphics.Bitmap.Config.ARGB_8888,
+        )
+        val canvas = android.graphics.Canvas(out)
+        canvas.drawColor(android.graphics.Color.rgb(8, 10, 15))
+        canvas.drawBitmap(working, pad.toFloat(), pad.toFloat(), null)
+        val borderPaint = android.graphics.Paint().apply {
+            style = android.graphics.Paint.Style.STROKE
+            color = android.graphics.Color.rgb(214, 183, 121)
+            strokeWidth = 2f
+        }
+        canvas.drawRect(
+            pad.toFloat(),
+            pad.toFloat(),
+            (pad + working.width).toFloat(),
+            (pad + working.height).toFloat(),
+            borderPaint,
+        )
+        if (working !== src) working.recycle()
+        return out
     }
 
     fun dispose() {

@@ -102,11 +102,17 @@ void main() {
     await tester.pumpWidget(const LumoraApp());
     await tester.pumpAndSettle();
 
-    expect(find.text('CAPTURE. CREATE. INSPIRE.'), findsOneWidget);
-    expect(find.text('Start Capturing'), findsOneWidget);
+    expect(find.text('Capture. Create. Inspire.'), findsOneWidget);
+    expect(find.text('Next'), findsOneWidget);
     expect(calls, isEmpty);
 
-    await tester.tap(find.text('Start Capturing'));
+    await tester.tap(find.text('Next'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Next'));
+    await tester.pumpAndSettle();
+    expect(find.text('Get Started'), findsOneWidget);
+
+    await tester.tap(find.text('Get Started'));
     await tester.pumpAndSettle();
 
     expect(calls.first, 'requestPermissions');

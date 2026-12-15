@@ -1,10 +1,141 @@
 #include <jni.h>
+#include <cstdint>
+#include <mutex>
 #include <vector>
 
 #include "lumora/color_science.h"
 #include "lumora/lumora_c_api.h"
 
+namespace {
+JavaVM* g_vm = nullptr;
+std::mutex g_engine_mutex;
+jobject g_camera_engine = nullptr;
+jmethodID g_set_manual_mid = nullptr;
+jmethodID g_set_zoom_mid = nullptr;
+jmethodID g_set_focus_mid = nullptr;
+
+class ScopedJniEnv {
+ public:
+  ScopedJniEnv() = default;
+  ~ScopedJniEnv() {
+    if (attached_ && g_vm) {
+      g_vm->DetachCurrentThread();
+    }
+  }
+  JNIEnv* get() {
+    if (!g_vm) return nullptr;
+    JNIEnv* env = nullptr;
+    const jint status = g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    if (status == JNI_OK) return env;
+    if (status == JNI_EDETACHED) {
+      if (g_vm->AttachCurrentThread(&env, nullptr) == JNI_OK) {
+        attached_ = true;
+        return env;
+      }
+    }
+    return nullptr;
+  }
+
+ private:
+  bool attached_ = false;
+};
+}  // namespace
+
 extern "C" {
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /* reserved */) {
+  g_vm = vm;
+  return JNI_VERSION_1_6;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_lumora_camera_LumoraNativeBridge_nativeRegisterEngine(
+    JNIEnv* env, jobject /* thiz */, jobject engine) {
+  std::lock_guard<std::mutex> lock(g_engine_mutex);
+  if (g_camera_engine) {
+    env->DeleteGlobalRef(g_camera_engine);
+    g_camera_engine = nullptr;
+  }
+  g_set_manual_mid = nullptr;
+  g_set_zoom_mid = nullptr;
+  g_set_focus_mid = nullptr;
+  if (!engine) return;
+
+  g_camera_engine = env->NewGlobalRef(engine);
+  jclass cls = env->GetObjectClass(engine);
+  if (cls) {
+    g_set_manual_mid = env->GetMethodID(cls, "setManualControlsFfi", "(IJFFZ)V");
+    g_set_zoom_mid = env->GetMethodID(cls, "setZoomFfi", "(F)V");
+    g_set_focus_mid = env->GetMethodID(cls, "setFocusPointFfi", "(FF)V");
+    env->DeleteLocalRef(cls);
+  }
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_lumora_camera_LumoraNativeBridge_nativeUnregisterEngine(
+    JNIEnv* env, jobject /* thiz */) {
+  std::lock_guard<std::mutex> lock(g_engine_mutex);
+  if (g_camera_engine) {
+    env->DeleteGlobalRef(g_camera_engine);
+    g_camera_engine = nullptr;
+  }
+  g_set_manual_mid = nullptr;
+  g_set_zoom_mid = nullptr;
+  g_set_focus_mid = nullptr;
+}
+
+__attribute__((visibility("default"))) __attribute__((used))
+int32_t lumora_ffi_is_ready() {
+  std::lock_guard<std::mutex> lock(g_engine_mutex);
+  return (g_vm != nullptr && g_camera_engine != nullptr &&
+          g_set_manual_mid != nullptr && g_set_zoom_mid != nullptr &&
+          g_set_focus_mid != nullptr)
+             ? 1
+             : 0;
+}
+
+__attribute__((visibility("default"))) __attribute__((used))
+void lumora_ffi_set_manual_controls(
+    int32_t iso, int64_t exposure_ns, float focus_diopters,
+    float wb_kelvin, int32_t reset_all) {
+  std::lock_guard<std::mutex> lock(g_engine_mutex);
+  if (!g_camera_engine || !g_set_manual_mid) return;
+  ScopedJniEnv jni;
+  JNIEnv* env = jni.get();
+  if (!env) return;
+  env->CallVoidMethod(
+      g_camera_engine,
+      g_set_manual_mid,
+      static_cast<jint>(iso),
+      static_cast<jlong>(exposure_ns),
+      static_cast<jfloat>(focus_diopters),
+      static_cast<jfloat>(wb_kelvin),
+      reset_all != 0 ? JNI_TRUE : JNI_FALSE);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+__attribute__((visibility("default"))) __attribute__((used))
+void lumora_ffi_set_zoom(float zoom) {
+  std::lock_guard<std::mutex> lock(g_engine_mutex);
+  if (!g_camera_engine || !g_set_zoom_mid) return;
+  ScopedJniEnv jni;
+  JNIEnv* env = jni.get();
+  if (!env) return;
+  env->CallVoidMethod(g_camera_engine, g_set_zoom_mid, static_cast<jfloat>(zoom));
+  if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+__attribute__((visibility("default"))) __attribute__((used))
+void lumora_ffi_set_focus_point(float x, float y) {
+  std::lock_guard<std::mutex> lock(g_engine_mutex);
+  if (!g_camera_engine || !g_set_focus_mid) return;
+  ScopedJniEnv jni;
+  JNIEnv* env = jni.get();
+  if (!env) return;
+  env->CallVoidMethod(
+      g_camera_engine, g_set_focus_mid, static_cast<jfloat>(x), static_cast<jfloat>(y));
+  if (env->ExceptionCheck()) env->ExceptionClear();
+}
 
 JNIEXPORT jstring JNICALL
 Java_com_example_lumora_camera_LumoraNativeBridge_nativeEngineVersion(

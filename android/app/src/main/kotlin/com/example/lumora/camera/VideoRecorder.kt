@@ -25,6 +25,7 @@ class VideoRecorder(
     private val height: Int,
     private val fps: Int = 30,
     private val bitrate: Int = 16_000_000,
+    private val onAudioLevel: ((Float) -> Unit)? = null,
 ) {
     private var videoCodec: MediaCodec? = null
     private var audioCodec: MediaCodec? = null
@@ -166,11 +167,28 @@ class VideoRecorder(
         val codec = audioCodec ?: return
         val pcmBuffer = ByteArray(2048)
         val info = MediaCodec.BufferInfo()
+        var lastLevelEmitMs = 0L
 
         try {
             while (isRecording.get()) {
                 val read = recorder.read(pcmBuffer, 0, pcmBuffer.size)
                 if (read > 0) {
+                    val nowMs = SystemClock.elapsedRealtime()
+                    if (onAudioLevel != null && nowMs - lastLevelEmitMs >= 80L) {
+                        lastLevelEmitMs = nowMs
+                        var sumSq = 0.0
+                        var samples = 0
+                        var i = 0
+                        while (i + 1 < read) {
+                            val s = ((pcmBuffer[i + 1].toInt() shl 8) or (pcmBuffer[i].toInt() and 0xFF)).toShort().toDouble()
+                            sumSq += s * s
+                            samples++
+                            i += 2
+                        }
+                        val rms = if (samples > 0) kotlin.math.sqrt(sumSq / samples) / 32768.0 else 0.0
+                        val normalized = (rms * 4.2).toFloat().coerceIn(0f, 1f)
+                        onAudioLevel.invoke(normalized)
+                    }
                     val inIdx = codec.dequeueInputBuffer(10_000)
                     if (inIdx >= 0) {
                         val inBuf: ByteBuffer? = codec.getInputBuffer(inIdx)

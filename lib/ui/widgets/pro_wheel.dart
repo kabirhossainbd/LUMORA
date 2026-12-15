@@ -1,13 +1,17 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import '../../camera/camera_contract_v1.dart';
 import '../../core/design/lumora_tokens.dart';
 
-enum ProDialAxis { iso, shutter, wb, focus }
+enum ProDialAxis { ev, iso, shutter, wb, focus }
 
 /// Compact, unobstructed inline precision wheel for Pro Camera controls.
-/// Lets the user see the live viewfinder while dialing ISO, Shutter, WB, or Focus.
+/// Uses a fixed center Champagne Gold needle and a 60/120fps RepaintBoundary
+/// scrolling ruler with fling inertia so dialing feels effortless.
 class LumoraProWheel extends StatefulWidget {
   const LumoraProWheel({
     super.key,
@@ -17,6 +21,7 @@ class LumoraProWheel extends StatefulWidget {
     required this.shutterNs,
     required this.wbKelvin,
     required this.focusDiopters,
+    this.ev = 0.0,
     required this.onChanged,
     required this.onResetAuto,
   });
@@ -27,7 +32,9 @@ class LumoraProWheel extends StatefulWidget {
   final double shutterNs;
   final double wbKelvin;
   final double focusDiopters;
+  final double ev;
   final void Function({
+    double? ev,
     double? iso,
     double? shutterNs,
     double? wbKelvin,
@@ -39,10 +46,19 @@ class LumoraProWheel extends StatefulWidget {
   State<LumoraProWheel> createState() => _LumoraProWheelState();
 }
 
-class _LumoraProWheelState extends State<LumoraProWheel> {
+class _LumoraProWheelState extends State<LumoraProWheel>
+    with SingleTickerProviderStateMixin {
+  static const int _totalTicks = 61;
+  static const double _tickSpacing = 11.0;
+  static const double _rulerSpan = (_totalTicks - 1) * _tickSpacing;
+
   ProDialAxis _axis = ProDialAxis.iso;
-  double _dragStartNormalized = 0.0;
-  double _dragAccumDx = 0.0;
+  late final AnimationController _flingController;
+  late final ValueNotifier<double> _normNotifier;
+  bool _isDragging = false;
+  int _lastTickIndex = -1;
+  DateTime _lastEmitAt = DateTime.fromMillisecondsSinceEpoch(0);
+  Timer? _trailingEmitTimer;
 
   bool get _supportsIso =>
       widget.camera.supportsManualSensor && widget.camera.isoRange != null;
@@ -53,10 +69,41 @@ class _LumoraProWheelState extends State<LumoraProWheel> {
   bool get _supportsFocus =>
       (widget.camera.minimumFocusDistanceDiopters ?? 0) > 0;
 
+  @override
+  void initState() {
+    super.initState();
+    _normNotifier = ValueNotifier<double>(_computeNormalized(_axis));
+    _lastTickIndex = (_normNotifier.value * (_totalTicks - 1)).round();
+    _flingController = AnimationController.unbounded(vsync: this)
+      ..addListener(_onFlingTick);
+  }
+
+  @override
+  void didUpdateWidget(covariant LumoraProWheel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!_isDragging && !_flingController.isAnimating) {
+      final externalNorm = _computeNormalized(_axis);
+      if ((externalNorm - _normNotifier.value).abs() > 0.002) {
+        _normNotifier.value = externalNorm;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _trailingEmitTimer?.cancel();
+    _flingController.dispose();
+    _normNotifier.dispose();
+    super.dispose();
+  }
+
   (double min, double max, double current) _rangeFor(ProDialAxis axis) {
     switch (axis) {
+      case ProDialAxis.ev:
+        return (-2.0, 2.0, widget.ev.clamp(-2.0, 2.0));
       case ProDialAxis.iso:
-        final minIso = _supportsIso ? widget.camera.isoRange![0].toDouble() : 50.0;
+        final minIso =
+            _supportsIso ? widget.camera.isoRange![0].toDouble() : 50.0;
         final maxIso = _supportsIso
             ? widget.camera.isoRange![1].toDouble().clamp(minIso, 3200.0)
             : 3200.0;
@@ -82,16 +129,53 @@ class _LumoraProWheelState extends State<LumoraProWheel> {
     }
   }
 
-  double get _normalizedValue {
-    final (minV, maxV, curV) = _rangeFor(_axis);
+  double _computeNormalized(ProDialAxis axis) {
+    final (minV, maxV, curV) = _rangeFor(axis);
     if (maxV <= minV) return 0.5;
     return ((curV - minV) / (maxV - minV)).clamp(0.0, 1.0);
   }
 
-  void _applyNormalized(double norm) {
-    final (minV, maxV, _) = _rangeFor(_axis);
-    final value = minV + norm.clamp(0.0, 1.0) * (maxV - minV);
+  double _valueForNorm(ProDialAxis axis, double norm) {
+    final (minV, maxV, _) = _rangeFor(axis);
+    return minV + norm.clamp(0.0, 1.0) * (maxV - minV);
+  }
+
+  void _onFlingTick() {
+    final clamped = _flingController.value.clamp(0.0, 1.0);
+    if (clamped != _flingController.value) {
+      _flingController.stop();
+    }
+    _updateNorm(clamped, forceEmit: !_flingController.isAnimating);
+  }
+
+  void _updateNorm(double nextNorm, {bool forceEmit = false}) {
+    final clamped = nextNorm.clamp(0.0, 1.0);
+    _normNotifier.value = clamped;
+
+    final tickIndex = (clamped * (_totalTicks - 1)).round();
+    if (tickIndex != _lastTickIndex) {
+      _lastTickIndex = tickIndex;
+      HapticFeedback.selectionClick();
+    }
+
+    final now = DateTime.now();
+    if (forceEmit || now.difference(_lastEmitAt).inMilliseconds >= 50) {
+      _trailingEmitTimer?.cancel();
+      _emitValue(clamped);
+    } else {
+      _trailingEmitTimer?.cancel();
+      _trailingEmitTimer = Timer(const Duration(milliseconds: 55), () {
+        if (mounted) _emitValue(_normNotifier.value);
+      });
+    }
+  }
+
+  void _emitValue(double norm) {
+    _lastEmitAt = DateTime.now();
+    final value = _valueForNorm(_axis, norm);
     switch (_axis) {
+      case ProDialAxis.ev:
+        widget.onChanged(ev: value);
       case ProDialAxis.iso:
         widget.onChanged(iso: value);
       case ProDialAxis.shutter:
@@ -103,11 +187,17 @@ class _LumoraProWheelState extends State<LumoraProWheel> {
     }
   }
 
+  void _selectAxis(ProDialAxis axis) {
+    _flingController.stop();
+    HapticFeedback.selectionClick();
+    setState(() => _axis = axis);
+    final n = _computeNormalized(axis);
+    _normNotifier.value = n;
+    _lastTickIndex = (n * (_totalTicks - 1)).round();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final shutterDenom = (1000000000.0 / widget.shutterNs.clamp(1000000.0, 66666666.0)).round();
-    final norm = _normalizedValue;
-
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -119,80 +209,132 @@ class _LumoraProWheelState extends State<LumoraProWheel> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                if (_supportsIso)
-                  _AxisChip(
-                    label: 'ISO ${widget.iso.round()}',
-                    selected: _axis == ProDialAxis.iso,
-                    onTap: () => setState(() => _axis = ProDialAxis.iso),
-                  ),
-                if (_supportsShutter)
-                  _AxisChip(
-                    label: '1/${shutterDenom}s',
-                    selected: _axis == ProDialAxis.shutter,
-                    onTap: () => setState(() => _axis = ProDialAxis.shutter),
-                  ),
-                if (_supportsWb)
-                  _AxisChip(
-                    label: '${widget.wbKelvin.round()}K',
-                    selected: _axis == ProDialAxis.wb,
-                    onTap: () => setState(() => _axis = ProDialAxis.wb),
-                  ),
-                if (_supportsFocus)
-                  _AxisChip(
-                    label: widget.focusDiopters <= 0.05
-                        ? 'AF'
-                        : 'MF ${widget.focusDiopters.toStringAsFixed(1)}',
-                    selected: _axis == ProDialAxis.focus,
-                    onTap: () => setState(() => _axis = ProDialAxis.focus),
-                  ),
-                _AxisChip(
-                  label: 'AUTO',
-                  selected: false,
-                  onTap: widget.previewActive ? widget.onResetAuto : null,
+          ValueListenableBuilder<double>(
+            valueListenable: _normNotifier,
+            builder: (context, norm, _) {
+              final evVal = _axis == ProDialAxis.ev
+                  ? _valueForNorm(ProDialAxis.ev, norm)
+                  : widget.ev;
+              final isoVal = _axis == ProDialAxis.iso
+                  ? _valueForNorm(ProDialAxis.iso, norm)
+                  : widget.iso;
+              final shutterVal = _axis == ProDialAxis.shutter
+                  ? _valueForNorm(ProDialAxis.shutter, norm)
+                  : widget.shutterNs;
+              final wbVal = _axis == ProDialAxis.wb
+                  ? _valueForNorm(ProDialAxis.wb, norm)
+                  : widget.wbKelvin;
+              final focusVal = _axis == ProDialAxis.focus
+                  ? _valueForNorm(ProDialAxis.focus, norm)
+                  : widget.focusDiopters;
+              final shutterDenom =
+                  (1000000000.0 / shutterVal.clamp(1000000.0, 66666666.0))
+                      .round();
+
+              return SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    _AxisChip(
+                      label: 'EV ${evVal >= 0 ? '+' : ''}${evVal.toStringAsFixed(1)}',
+                      selected: _axis == ProDialAxis.ev,
+                      onTap: () => _selectAxis(ProDialAxis.ev),
+                    ),
+                    if (_supportsIso)
+                      _AxisChip(
+                        label: 'ISO ${isoVal.round()}',
+                        selected: _axis == ProDialAxis.iso,
+                        onTap: () => _selectAxis(ProDialAxis.iso),
+                      ),
+                    if (_supportsShutter)
+                      _AxisChip(
+                        label: '1/${shutterDenom}s',
+                        selected: _axis == ProDialAxis.shutter,
+                        onTap: () => _selectAxis(ProDialAxis.shutter),
+                      ),
+                    if (_supportsWb)
+                      _AxisChip(
+                        label: '${wbVal.round()}K',
+                        selected: _axis == ProDialAxis.wb,
+                        onTap: () => _selectAxis(ProDialAxis.wb),
+                      ),
+                    if (_supportsFocus)
+                      _AxisChip(
+                        label: focusVal <= 0.05
+                            ? 'AF'
+                            : 'MF ${focusVal.toStringAsFixed(1)}',
+                        selected: _axis == ProDialAxis.focus,
+                        onTap: () => _selectAxis(ProDialAxis.focus),
+                      ),
+                    _AxisChip(
+                      label: 'AUTO',
+                      selected: false,
+                      onTap: widget.previewActive ? widget.onResetAuto : null,
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              );
+            },
           ),
           const SizedBox(height: 6),
           GestureDetector(
             behavior: HitTestBehavior.opaque,
             onHorizontalDragStart: widget.previewActive
                 ? (_) {
-                    _dragStartNormalized = norm;
-                    _dragAccumDx = 0.0;
+                    _isDragging = true;
+                    _flingController.stop();
                   }
                 : null,
             onHorizontalDragUpdate: widget.previewActive
                 ? (details) {
-                    // Dragging left increases value (ruler scrolls under fixed center needle).
-                    _dragAccumDx -= details.delta.dx;
-                    final width = context.size?.width ?? 280.0;
+                    // 1:1 pixel tracking against the ruler span for crisp response.
                     final nextNorm =
-                        (_dragStartNormalized + (_dragAccumDx / width))
-                            .clamp(0.0, 1.0);
-                    _applyNormalized(nextNorm);
+                        _normNotifier.value - (details.delta.dx / _rulerSpan);
+                    _updateNorm(nextNorm);
+                  }
+                : null,
+            onHorizontalDragEnd: widget.previewActive
+                ? (details) {
+                    _isDragging = false;
+                    final vx = details.velocity.pixelsPerSecond.dx;
+                    if (vx.abs() > 40) {
+                      final normVelocity = -vx / _rulerSpan;
+                      _flingController.value = _normNotifier.value;
+                      _flingController.animateWith(
+                        FrictionSimulation(0.035, _normNotifier.value, normVelocity),
+                      );
+                    } else {
+                      _emitValue(_normNotifier.value);
+                    }
                   }
                 : null,
             onTapUp: widget.previewActive
                 ? (details) {
-                    final width = context.size?.width ?? 280.0;
-                    final deltaFromCenter =
-                        (details.localPosition.dx - (width / 2)) / width;
-                    HapticFeedback.selectionClick();
-                    _applyNormalized((norm + deltaFromCenter).clamp(0.0, 1.0));
+                    final box = context.findRenderObject() as RenderBox?;
+                    final width = box?.size.width ?? 280.0;
+                    final dxFromCenter = details.localPosition.dx - (width / 2);
+                    final target =
+                        (_normNotifier.value + (dxFromCenter / _rulerSpan))
+                            .clamp(0.0, 1.0);
+                    _flingController.value = _normNotifier.value;
+                    _flingController.animateTo(
+                      target,
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                    );
                   }
                 : null,
-            child: SizedBox(
-              height: 30,
-              width: double.infinity,
-              child: CustomPaint(
-                painter: _PrecisionWheelPainter(
-                  normalizedValue: norm,
-                  enabled: widget.previewActive,
+            child: RepaintBoundary(
+              child: SizedBox(
+                height: 32,
+                width: double.infinity,
+                child: CustomPaint(
+                  painter: _PrecisionWheelPainter(
+                    normListenable: _normNotifier,
+                    enabled: widget.previewActive,
+                    totalTicks: _totalTicks,
+                    tickSpacing: _tickSpacing,
+                  ),
                 ),
               ),
             ),
@@ -219,10 +361,7 @@ class _AxisChip extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(right: 6),
       child: GestureDetector(
-        onTap: () {
-          HapticFeedback.selectionClick();
-          onTap?.call();
-        },
+        onTap: onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 140),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -257,23 +396,31 @@ class _AxisChip extends StatelessWidget {
 
 class _PrecisionWheelPainter extends CustomPainter {
   _PrecisionWheelPainter({
-    required this.normalizedValue,
+    required this.normListenable,
     required this.enabled,
-  });
+    required this.totalTicks,
+    required this.tickSpacing,
+  }) : super(repaint: normListenable);
 
-  final double normalizedValue;
+  final ValueNotifier<double> normListenable;
   final bool enabled;
+  final int totalTicks;
+  final double tickSpacing;
+
+  final Paint _tickPaint = Paint()..strokeCap = StrokeCap.round;
+  final Paint _needlePaint = Paint()
+    ..strokeWidth = 2.5
+    ..strokeCap = StrokeCap.round;
+  final Paint _dotPaint = Paint();
 
   @override
   void paint(Canvas canvas, Size size) {
-    const totalTicks = 41;
-    const spacing = 12.0;
     final centerX = size.width / 2;
-    final rulerSpan = (totalTicks - 1) * spacing;
-    final offsetPx = normalizedValue * rulerSpan;
+    final rulerSpan = (totalTicks - 1) * tickSpacing;
+    final offsetPx = normListenable.value * rulerSpan;
 
     for (var i = 0; i < totalTicks; i++) {
-      final x = centerX + (i * spacing) - offsetPx;
+      final x = centerX + (i * tickSpacing) - offsetPx;
       if (x < 0 || x > size.width) continue;
 
       final isMajor = i % 5 == 0;
@@ -281,40 +428,36 @@ class _PrecisionWheelPainter extends CustomPainter {
       final alpha = enabled ? (1.0 - distFromCenter * 0.78) : 0.25;
       final tickH = isMajor ? 16.0 : 9.0;
 
-      final paint = Paint()
+      _tickPaint
         ..color = LumoraTokens.titaniumSilver.withValues(alpha: alpha)
-        ..strokeWidth = isMajor ? 1.6 : 1.0
-        ..strokeCap = StrokeCap.round;
+        ..strokeWidth = isMajor ? 1.6 : 1.0;
 
       canvas.drawLine(
         Offset(x, size.height - tickH - 2),
         Offset(x, size.height - 2),
-        paint,
+        _tickPaint,
       );
     }
 
-    // Fixed center Champagne Gold main indicator
-    final needlePaint = Paint()
-      ..color = LumoraTokens.champagneGold.withValues(alpha: enabled ? 1.0 : 0.35)
-      ..strokeWidth = 2.5
-      ..strokeCap = StrokeCap.round;
+    final goldColor =
+        LumoraTokens.champagneGold.withValues(alpha: enabled ? 1.0 : 0.35);
+    _needlePaint.color = goldColor;
+    _dotPaint.color = goldColor;
 
     canvas.drawLine(
       Offset(centerX, 2),
       Offset(centerX, size.height - 1),
-      needlePaint,
+      _needlePaint,
     );
     canvas.drawCircle(
       Offset(centerX, 4),
       2.5,
-      Paint()
-        ..color =
-            LumoraTokens.champagneGold.withValues(alpha: enabled ? 1.0 : 0.35),
+      _dotPaint,
     );
   }
 
   @override
   bool shouldRepaint(covariant _PrecisionWheelPainter oldDelegate) =>
-      oldDelegate.normalizedValue != normalizedValue ||
-      oldDelegate.enabled != enabled;
+      oldDelegate.enabled != enabled ||
+      oldDelegate.normListenable != normListenable;
 }

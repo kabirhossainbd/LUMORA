@@ -7,6 +7,10 @@ object LumoraNativeBridge {
 
     external fun nativeEngineVersion(): String
 
+    external fun nativeRegisterEngine(engine: Camera2Engine)
+
+    external fun nativeUnregisterEngine()
+
     /**
      * Parses a .cube 3D LUT via the shared C++17 engine.
      * Returns [lutSize, r0, g0, b0, a0, ...] or null if invalid.

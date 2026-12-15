@@ -39,6 +39,9 @@ class LumoraCameraChannel(
     init {
         channel.setMethodCallHandler(this)
         telemetryChannel.setStreamHandler(thermalMonitor)
+        engine.onHistogramSample = { bins -> thermalMonitor.emitHistogram(bins) }
+        engine.onAudioLevel = { level -> thermalMonitor.emitAudioLevel(level) }
+        LumoraNativeBridge.nativeRegisterEngine(engine)
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
@@ -123,6 +126,39 @@ class LumoraCameraChannel(
             "setZoom" -> {
                 val zoom = call.argument<Number>("zoom")?.toFloat() ?: 1.0f
                 engine.setZoom(zoom)
+                result.success(null)
+            }
+            "setAssists" -> {
+                val focusPeaking = call.argument<Boolean>("focusPeaking") ?: false
+                val zebras = call.argument<Boolean>("zebras") ?: false
+                val falseColor = call.argument<Boolean>("falseColor") ?: false
+                val histogram = call.argument<Boolean>("histogram") ?: false
+                engine.setAssists(focusPeaking, zebras, falseColor, histogram)
+                result.success(null)
+            }
+            "setExposureEv" -> {
+                val ev = call.argument<Number>("ev")?.toFloat() ?: 0f
+                engine.setExposureEv(ev)
+                result.success(null)
+            }
+            "setStabilization" -> {
+                val enabled = call.argument<Boolean>("enabled") ?: false
+                engine.setStabilization(enabled)
+                result.success(null)
+            }
+            "setExposureLock" -> {
+                val locked = call.argument<Boolean>("locked") ?: false
+                engine.setExposureLock(locked)
+                result.success(null)
+            }
+            "setPortraitBokeh" -> {
+                val enabled = call.argument<Boolean>("enabled") ?: false
+                engine.setPortraitBokeh(enabled)
+                result.success(null)
+            }
+            "setFrameAspect" -> {
+                val aspect = call.argument<Number>("aspect")?.toFloat() ?: 0f
+                engine.setFrameAspect(aspect)
                 result.success(null)
             }
             "capturePhoto" -> {
@@ -309,6 +345,7 @@ class LumoraCameraChannel(
     }
 
     fun dispose() {
+        LumoraNativeBridge.nativeUnregisterEngine()
         channel.setMethodCallHandler(null)
         telemetryChannel.setStreamHandler(null)
         engine.dispose()

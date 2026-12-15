@@ -1,5 +1,7 @@
 import 'package:flutter/services.dart';
 
+import 'lumora_ffi_bridge.dart';
+
 /// Versioned v1 contract models for LUMORA's native camera SDK.
 class PlatformInfo {
   const PlatformInfo({
@@ -39,6 +41,7 @@ class CameraCapability {
     this.minimumFocusDistanceDiopters,
     this.focalLengthsMm = const [],
     this.targetFpsRanges = const [],
+    this.maxZoom = 8.0,
   });
 
   factory CameraCapability.fromMap(Map<Object?, Object?> map) {
@@ -74,6 +77,7 @@ class CameraCapability {
               .map((r) => [(r[0] as num).toInt(), (r[1] as num).toInt()])
               .toList() ??
           const [],
+      maxZoom: (map['maxZoom'] as num?)?.toDouble() ?? 8.0,
     );
   }
 
@@ -90,6 +94,7 @@ class CameraCapability {
   final double? minimumFocusDistanceDiopters;
   final List<double> focalLengthsMm;
   final List<List<int>> targetFpsRanges;
+  final double maxZoom;
 }
 
 class DeviceCapabilityReport {
@@ -163,18 +168,31 @@ class ThermalTelemetry {
   const ThermalTelemetry({
     required this.level,
     required this.isThrottlingRecommended,
+    this.rollDeg = 0.0,
+    this.histogram,
+    this.audioLevel,
   });
 
   factory ThermalTelemetry.fromMap(Map<Object?, Object?> map) {
+    final rawHist = map['histogram'] as List<Object?>?;
     return ThermalTelemetry(
       level: (map['level'] as String?) ?? 'nominal',
       isThrottlingRecommended:
           (map['isThrottlingRecommended'] as bool?) ?? false,
+      rollDeg: (map['rollDeg'] as num?)?.toDouble() ?? 0.0,
+      histogram: rawHist
+          ?.whereType<num>()
+          .map((n) => n.toDouble())
+          .toList(growable: false),
+      audioLevel: (map['audioLevel'] as num?)?.toDouble(),
     );
   }
 
   final String level; // nominal | fair | serious | critical
   final bool isThrottlingRecommended;
+  final double rollDeg;
+  final List<double>? histogram;
+  final double? audioLevel;
 }
 
 class RecordedVideo {
@@ -392,6 +410,16 @@ class LumoraCameraClient {
     double? exposureEv,
     bool resetAll = false,
   }) async {
+    if (exposureEv == null && LumoraFfiBridge.instance.isReady) {
+      LumoraFfiBridge.instance.setManualControls(
+        iso: iso,
+        exposureTimeNs: exposureTimeNs,
+        focusDistanceDiopters: focusDistanceDiopters,
+        wbKelvin: wbKelvin,
+        resetAll: resetAll,
+      );
+      return;
+    }
     await _channel.invokeMethod<void>('setManualControls', {
       'iso': ?iso,
       'exposureTimeNs': ?exposureTimeNs,
@@ -410,9 +438,15 @@ class LumoraCameraClient {
   }
 
   Future<void> setFocusPoint({required double x, required double y}) async {
+    final cx = x.clamp(0.0, 1.0);
+    final cy = y.clamp(0.0, 1.0);
+    if (LumoraFfiBridge.instance.isReady) {
+      LumoraFfiBridge.instance.setFocusPoint(cx, cy);
+      return;
+    }
     await _channel.invokeMethod<void>('setFocusPoint', {
-      'x': x.clamp(0.0, 1.0),
-      'y': y.clamp(0.0, 1.0),
+      'x': cx,
+      'y': cy,
     });
   }
 
@@ -421,13 +455,55 @@ class LumoraCameraClient {
   }
 
   Future<void> setZoom(double zoom) async {
+    if (LumoraFfiBridge.instance.isReady) {
+      LumoraFfiBridge.instance.setZoom(zoom);
+      return;
+    }
     await _channel.invokeMethod<void>('setZoom', {'zoom': zoom});
   }
 
-  Future<CapturedPhoto> capturePhoto({bool captureRaw = false}) async {
+  Future<void> setAssists({
+    required bool focusPeaking,
+    required bool zebras,
+    bool falseColor = false,
+    bool histogram = false,
+  }) async {
+    await _channel.invokeMethod<void>('setAssists', {
+      'focusPeaking': focusPeaking,
+      'zebras': zebras,
+      'falseColor': falseColor,
+      'histogram': histogram,
+    });
+  }
+
+  Future<void> setExposureEv(double ev) async {
+    await _channel.invokeMethod<void>('setExposureEv', {'ev': ev});
+  }
+
+  Future<void> setStabilization(bool enabled) async {
+    await _channel.invokeMethod<void>('setStabilization', {'enabled': enabled});
+  }
+
+  Future<void> setExposureLock(bool locked) async {
+    await _channel.invokeMethod<void>('setExposureLock', {'locked': locked});
+  }
+
+  Future<void> setPortraitBokeh(bool enabled) async {
+    await _channel.invokeMethod<void>('setPortraitBokeh', {'enabled': enabled});
+  }
+
+  Future<void> setFrameAspect(double aspect) async {
+    await _channel.invokeMethod<void>('setFrameAspect', {'aspect': aspect});
+  }
+
+  Future<CapturedPhoto> capturePhoto({
+    bool captureRaw = false,
+  }) async {
     final result = await _channel.invokeMapMethod<Object?, Object?>(
       'capturePhoto',
-      {'captureRaw': captureRaw},
+      {
+        'captureRaw': captureRaw,
+      },
     );
     if (result == null) {
       throw PlatformException(

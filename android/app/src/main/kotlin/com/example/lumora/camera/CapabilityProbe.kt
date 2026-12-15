@@ -74,6 +74,8 @@ object CapabilityProbe {
             ?.map { listOf(it.lower, it.upper) } ?: emptyList()
 
         val flashSupported = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        val maxZoom = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM)
+            ?.toDouble() ?: 4.0
 
         return mapOf(
             "cameraId" to cameraId,
@@ -89,6 +91,7 @@ object CapabilityProbe {
             "minimumFocusDistanceDiopters" to minFocusDistance?.toDouble(),
             "focalLengthsMm" to focalLengths,
             "targetFpsRanges" to fpsRanges,
+            "maxZoom" to maxZoom,
         )
     }
 }

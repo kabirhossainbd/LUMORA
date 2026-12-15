@@ -48,11 +48,38 @@ class GlPreviewRenderer(
     private var oesTexId = 0
     private var lutTexId = 0
     private var lutIntensity = 0f
+    @Volatile
+    private var focusPeakingEnabled = false
+    @Volatile
+    private var zebraEnabled = false
+    @Volatile
+    private var falseColorEnabled = false
+    @Volatile
+    private var histogramEnabled = false
+    @Volatile
+    private var portraitBokehEnabled = false
+    @Volatile
+    private var focusCenterX = 0.5f
+    @Volatile
+    private var focusCenterY = 0.5f
+    @Volatile
+    private var frameAspect = 0f // 0 = full, >0 = target width/height ratio
+    var onHistogramSample: ((FloatArray) -> Unit)? = null
 
     private var uTexMatrixLoc = -1
     private var uCameraTexLoc = -1
     private var uLutTexLoc = -1
     private var uLutIntensityLoc = -1
+    private var uFocusPeakingLoc = -1
+    private var uZebraLoc = -1
+    private var uFalseColorLoc = -1
+    private var uPortraitBokehLoc = -1
+    private var uFocusCenterLoc = -1
+    private var uFrameAspectLoc = -1
+    private var uOutputAspectLoc = -1
+    private var uTexelSizeLoc = -1
+    private var lastHistTimeMs = 0L
+    private val histReadBuffer: ByteBuffer = ByteBuffer.allocateDirect(32 * 32 * 4)
 
     private var inputSurfaceTexture: SurfaceTexture? = null
     private var inputSurface: Surface? = null
@@ -119,6 +146,31 @@ class GlPreviewRenderer(
         }
     }
 
+    fun setAssists(
+        focusPeaking: Boolean,
+        zebras: Boolean,
+        falseColor: Boolean = false,
+        histogram: Boolean = false,
+    ) {
+        focusPeakingEnabled = focusPeaking
+        zebraEnabled = zebras
+        falseColorEnabled = falseColor
+        histogramEnabled = histogram
+    }
+
+    fun setPortraitBokeh(enabled: Boolean) {
+        portraitBokehEnabled = enabled
+    }
+
+    fun setFocusCenter(x: Float, y: Float) {
+        focusCenterX = x.coerceIn(0f, 1f)
+        focusCenterY = y.coerceIn(0f, 1f)
+    }
+
+    fun setFrameAspect(aspect: Float) {
+        frameAspect = aspect
+    }
+
     fun attachRecordingSurface(surface: Surface?) {
         val latch = CountDownLatch(1)
         handler.post {
@@ -155,13 +207,16 @@ class GlPreviewRenderer(
             surfaceTexture.updateTexImage()
             surfaceTexture.getTransformMatrix(texMatrix)
 
-            drawQuad()
+            drawQuad(applyAssists = true)
+            if (histogramEnabled) {
+                sampleHistogramIfDue()
+            }
             EGL14.eglSwapBuffers(eglDisplay, eglSurface)
 
             val recSurface = recordingEglSurface
             if (recSurface != EGL14.EGL_NO_SURFACE) {
                 if (EGL14.eglMakeCurrent(eglDisplay, recSurface, recSurface, eglContext)) {
-                    drawQuad()
+                    drawQuad(applyAssists = false)
                     EGLExt.eglPresentationTimeANDROID(
                         eglDisplay,
                         recSurface,
@@ -174,7 +229,7 @@ class GlPreviewRenderer(
         }
     }
 
-    private fun drawQuad() {
+    private fun drawQuad(applyAssists: Boolean) {
         GLES30.glViewport(0, 0, outputWidth, outputHeight)
         GLES30.glClearColor(0f, 0f, 0f, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
@@ -182,6 +237,21 @@ class GlPreviewRenderer(
 
         GLES30.glUniformMatrix4fv(uTexMatrixLoc, 1, false, texMatrix, 0)
         GLES30.glUniform1f(uLutIntensityLoc, lutIntensity)
+        GLES30.glUniform1f(uFocusPeakingLoc, if (applyAssists && focusPeakingEnabled) 1f else 0f)
+        GLES30.glUniform1f(uZebraLoc, if (applyAssists && zebraEnabled) 1f else 0f)
+        GLES30.glUniform1f(uFalseColorLoc, if (applyAssists && falseColorEnabled) 1f else 0f)
+        GLES30.glUniform1f(uPortraitBokehLoc, if (portraitBokehEnabled) 1f else 0f)
+        GLES30.glUniform2f(uFocusCenterLoc, focusCenterX, 1f - focusCenterY)
+        GLES30.glUniform1f(uFrameAspectLoc, frameAspect)
+        GLES30.glUniform1f(
+            uOutputAspectLoc,
+            outputWidth.toFloat() / maxOf(1, outputHeight).toFloat(),
+        )
+        GLES30.glUniform2f(
+            uTexelSizeLoc,
+            1f / maxOf(1, outputWidth).toFloat(),
+            1f / maxOf(1, outputHeight).toFloat(),
+        )
 
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
@@ -292,6 +362,14 @@ class GlPreviewRenderer(
         uCameraTexLoc = GLES30.glGetUniformLocation(program, "uCameraTex")
         uLutTexLoc = GLES30.glGetUniformLocation(program, "uLutTex")
         uLutIntensityLoc = GLES30.glGetUniformLocation(program, "uLutIntensity")
+        uFocusPeakingLoc = GLES30.glGetUniformLocation(program, "uFocusPeaking")
+        uZebraLoc = GLES30.glGetUniformLocation(program, "uZebra")
+        uFalseColorLoc = GLES30.glGetUniformLocation(program, "uFalseColor")
+        uPortraitBokehLoc = GLES30.glGetUniformLocation(program, "uPortraitBokeh")
+        uFocusCenterLoc = GLES30.glGetUniformLocation(program, "uFocusCenter")
+        uFrameAspectLoc = GLES30.glGetUniformLocation(program, "uFrameAspect")
+        uOutputAspectLoc = GLES30.glGetUniformLocation(program, "uOutputAspect")
+        uTexelSizeLoc = GLES30.glGetUniformLocation(program, "uTexelSize")
 
         val textures = IntArray(2)
         GLES30.glGenTextures(2, textures, 0)
@@ -352,6 +430,44 @@ class GlPreviewRenderer(
         GLES30.glBindVertexArray(0)
     }
 
+    private fun sampleHistogramIfDue() {
+        val cb = onHistogramSample ?: return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastHistTimeMs < 220L) return
+        lastHistTimeMs = now
+
+        val sampleSize = 32
+        val startX = ((outputWidth - sampleSize) / 2).coerceAtLeast(0)
+        val startY = ((outputHeight - sampleSize) / 2).coerceAtLeast(0)
+        histReadBuffer.position(0)
+        GLES30.glReadPixels(
+            startX,
+            startY,
+            sampleSize,
+            sampleSize,
+            GLES30.GL_RGBA,
+            GLES30.GL_UNSIGNED_BYTE,
+            histReadBuffer,
+        )
+        val bins = FloatArray(32)
+        histReadBuffer.position(0)
+        var maxCount = 1f
+        for (i in 0 until sampleSize * sampleSize) {
+            val r = histReadBuffer.get().toInt() and 0xFF
+            val g = histReadBuffer.get().toInt() and 0xFF
+            val b = histReadBuffer.get().toInt() and 0xFF
+            histReadBuffer.get()
+            val lum = (0.2126f * r + 0.7152f * g + 0.0722f * b) / 255f
+            val binIdx = (lum * 31f).toInt().coerceIn(0, 31)
+            bins[binIdx] += 1f
+            if (bins[binIdx] > maxCount) maxCount = bins[binIdx]
+        }
+        for (i in 0 until 32) {
+            bins[i] = (bins[i] / maxCount).coerceIn(0f, 1f)
+        }
+        cb(bins)
+    }
+
     private fun compileShader(type: Int, src: String): Int {
         val shader = GLES30.glCreateShader(type)
         GLES30.glShaderSource(shader, src)
@@ -365,9 +481,11 @@ layout(location = 0) in vec2 aPos;
 layout(location = 1) in vec2 aTexCoord;
 uniform mat4 uTexMatrix;
 out vec2 vTexCoord;
+out vec2 vScreenCoord;
 void main() {
   gl_Position = vec4(aPos, 0.0, 1.0);
   vTexCoord = (uTexMatrix * vec4(aTexCoord, 0.0, 1.0)).xy;
+  vScreenCoord = aTexCoord;
 }
 """
 
@@ -378,16 +496,100 @@ precision mediump sampler3D;
 uniform samplerExternalOES uCameraTex;
 uniform sampler3D uLutTex;
 uniform float uLutIntensity;
+uniform float uFocusPeaking;
+uniform float uZebra;
+uniform float uFalseColor;
+uniform float uPortraitBokeh;
+uniform vec2 uFocusCenter;
+uniform float uFrameAspect;
+uniform float uOutputAspect;
+uniform vec2 uTexelSize;
 in vec2 vTexCoord;
+in vec2 vScreenCoord;
 out vec4 fragColor;
+
+float luma(vec3 c) {
+  return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
 void main() {
-  vec4 base = texture(uCameraTex, vTexCoord);
-  if (uLutIntensity > 0.001) {
-    vec3 graded = texture(uLutTex, clamp(base.rgb, 0.0, 1.0)).rgb;
-    fragColor = vec4(mix(base.rgb, graded, uLutIntensity), 1.0);
-  } else {
-    fragColor = base;
+  if (uFrameAspect > 0.05) {
+    if (uFrameAspect > uOutputAspect) {
+      float targetH = uOutputAspect / uFrameAspect;
+      float marginY = (1.0 - targetH) * 0.5;
+      if (vScreenCoord.y < marginY || vScreenCoord.y > 1.0 - marginY) {
+        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+      }
+    } else {
+      float targetW = uFrameAspect / uOutputAspect;
+      float marginX = (1.0 - targetW) * 0.5;
+      if (vScreenCoord.x < marginX || vScreenCoord.x > 1.0 - marginX) {
+        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+      }
+    }
   }
+
+  vec4 base = texture(uCameraTex, vTexCoord);
+  vec3 color = base.rgb;
+
+  if (uPortraitBokeh > 0.5) {
+    float dist = distance(vScreenCoord, uFocusCenter);
+    float blurAmount = smoothstep(0.18, 0.48, dist);
+    if (blurAmount > 0.01) {
+      vec2 stepUv = uTexelSize * (4.5 * blurAmount);
+      vec3 acc = color;
+      acc += texture(uCameraTex, vTexCoord + vec2(stepUv.x, 0.0)).rgb;
+      acc += texture(uCameraTex, vTexCoord - vec2(stepUv.x, 0.0)).rgb;
+      acc += texture(uCameraTex, vTexCoord + vec2(0.0, stepUv.y)).rgb;
+      acc += texture(uCameraTex, vTexCoord - vec2(0.0, stepUv.y)).rgb;
+      acc += texture(uCameraTex, vTexCoord + vec2(stepUv.x, stepUv.y)).rgb;
+      acc += texture(uCameraTex, vTexCoord - vec2(stepUv.x, stepUv.y)).rgb;
+      acc += texture(uCameraTex, vTexCoord + vec2(stepUv.x, -stepUv.y)).rgb;
+      acc += texture(uCameraTex, vTexCoord - vec2(stepUv.x, -stepUv.y)).rgb;
+      color = mix(color, acc / 9.0, blurAmount);
+    }
+  }
+
+  if (uLutIntensity > 0.001) {
+    vec3 graded = texture(uLutTex, clamp(color, 0.0, 1.0)).rgb;
+    color = mix(color, graded, uLutIntensity);
+  }
+  if (uFocusPeaking > 0.5) {
+    float lL = luma(texture(uCameraTex, vTexCoord - vec2(uTexelSize.x, 0.0)).rgb);
+    float lR = luma(texture(uCameraTex, vTexCoord + vec2(uTexelSize.x, 0.0)).rgb);
+    float lU = luma(texture(uCameraTex, vTexCoord + vec2(0.0, uTexelSize.y)).rgb);
+    float lD = luma(texture(uCameraTex, vTexCoord - vec2(0.0, uTexelSize.y)).rgb);
+    float edge = abs(lR - lL) + abs(lU - lD);
+    if (edge > 0.20) {
+      color = mix(color, vec3(0.84, 0.72, 0.47), clamp((edge - 0.20) * 3.0, 0.35, 0.95));
+    }
+  }
+  if (uFalseColor > 0.5) {
+    float lum = luma(color);
+    if (lum < 0.05) {
+      color = vec3(0.32, 0.14, 0.68);
+    } else if (lum < 0.20) {
+      color = vec3(0.10, 0.62, 0.88);
+    } else if (lum >= 0.40 && lum <= 0.58) {
+      color = vec3(0.16, 0.78, 0.42);
+    } else if (lum > 0.78 && lum <= 0.94) {
+      color = vec3(0.95, 0.80, 0.22);
+    } else if (lum > 0.94) {
+      color = vec3(0.96, 0.22, 0.22);
+    } else {
+      color = vec3(lum);
+    }
+  }
+  if (uZebra > 0.5) {
+    float lum = luma(color);
+    if (lum > 0.94) {
+      float stripe = step(0.5, fract((gl_FragCoord.x + gl_FragCoord.y) * 0.06));
+      color = mix(color, vec3(1.0, 0.32, 0.32), stripe * 0.65);
+    }
+  }
+  fragColor = vec4(color, 1.0);
 }
 """
     }
