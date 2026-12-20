@@ -115,7 +115,11 @@ void main() {
     await tester.tap(find.text('Get Started'));
     await tester.pumpAndSettle();
 
-    expect(calls.first, 'requestPermissions');
+    expect(find.text('Open Camera'), findsOneWidget);
+    await tester.tap(find.text('Open Camera'));
+    await tester.pumpAndSettle();
+
+    expect(calls, contains('requestPermissions'));
     expect(find.text('LUMORA'), findsOneWidget);
     expect(find.text('PRO'), findsOneWidget);
     expect(find.byType(Texture), findsOneWidget);

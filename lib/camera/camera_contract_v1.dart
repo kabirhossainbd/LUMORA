@@ -3,6 +3,26 @@ import 'package:flutter/services.dart';
 import 'lumora_ffi_bridge.dart';
 
 /// Versioned v1 contract models for LUMORA's native camera SDK.
+class AppPrefsStatus {
+  const AppPrefsStatus({
+    this.onboardingSeen = false,
+    this.storageTotalBytes = 0,
+    this.storageUsedBytes = 0,
+  });
+
+  factory AppPrefsStatus.fromMap(Map<Object?, Object?> map) {
+    return AppPrefsStatus(
+      onboardingSeen: (map['onboardingSeen'] as bool?) ?? false,
+      storageTotalBytes: (map['storageTotalBytes'] as num?)?.toInt() ?? 0,
+      storageUsedBytes: (map['storageUsedBytes'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  final bool onboardingSeen;
+  final int storageTotalBytes;
+  final int storageUsedBytes;
+}
+
 class PlatformInfo {
   const PlatformInfo({
     required this.contractVersion,
@@ -352,6 +372,30 @@ class LumoraCameraClient {
       );
     }
     return PlatformInfo.fromMap(result);
+  }
+
+  Future<AppPrefsStatus> getAppPrefs() async {
+    try {
+      final result = await _channel.invokeMapMethod<Object?, Object?>(
+        'getAppPrefs',
+      );
+      if (result == null) return const AppPrefsStatus();
+      return AppPrefsStatus.fromMap(result);
+    } on MissingPluginException {
+      return const AppPrefsStatus();
+    } on PlatformException {
+      return const AppPrefsStatus();
+    }
+  }
+
+  Future<void> setOnboardingSeen({bool seen = true}) async {
+    try {
+      await _channel.invokeMethod<void>('setOnboardingSeen', {'seen': seen});
+    } on MissingPluginException {
+      // Ignore on unsupported test/desktop targets.
+    } on PlatformException {
+      // Ignore
+    }
   }
 
   Future<PermissionStatus> requestPermissions() async {

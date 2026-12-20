@@ -29,6 +29,124 @@ typedef EnhancePhotoCallback = Future<SessionMediaItem?> Function(
   String? cubeText,
 );
 
+class LumoraGalleryScreen extends StatefulWidget {
+  const LumoraGalleryScreen({
+    super.key,
+    required this.items,
+    required this.onSaveToGallery,
+    this.onEnhanceWithRecipe,
+  });
+
+  final List<SessionMediaItem> items;
+  final Future<void> Function(SessionMediaItem) onSaveToGallery;
+  final EnhancePhotoCallback? onEnhanceWithRecipe;
+
+  @override
+  State<LumoraGalleryScreen> createState() => _LumoraGalleryScreenState();
+}
+
+class _LumoraGalleryScreenState extends State<LumoraGalleryScreen> {
+  String _filter = 'all';
+
+  @override
+  Widget build(BuildContext context) {
+    final filtered = widget.items.where((item) {
+      if (_filter == 'photos') return !item.isVideo;
+      if (_filter == 'videos') return item.isVideo;
+      return true;
+    }).toList();
+
+    return Scaffold(
+      backgroundColor: LumoraColors.obsidian,
+      appBar: AppBar(
+        backgroundColor: LumoraColors.obsidian,
+        surfaceTintColor: Colors.transparent,
+        title: Text('Media Gallery (${filtered.length})'),
+      ),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            child: Row(
+              children: [
+                for (final entry in const [
+                  ('all', 'All'),
+                  ('photos', 'Photos'),
+                  ('videos', 'Videos'),
+                ])
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(entry.$2),
+                      selected: _filter == entry.$1,
+                      onSelected: (_) => setState(() => _filter = entry.$1),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const Divider(height: 1, color: LumoraColors.hairline),
+          Expanded(
+            child: filtered.isEmpty
+                ? const Center(
+                    child: Text(
+                      'No captures yet in this category.',
+                      style: TextStyle(color: LumoraColors.textSecondary),
+                    ),
+                  )
+                : GridView.builder(
+                    padding: const EdgeInsets.all(16),
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 3,
+                      mainAxisSpacing: 8,
+                      crossAxisSpacing: 8,
+                    ),
+                    itemCount: filtered.length,
+                    itemBuilder: (ctx, index) {
+                      final item = filtered[index];
+                      final file = File(item.path);
+                      return InkWell(
+                        onTap: item.isVideo
+                            ? () => widget.onSaveToGallery(item)
+                            : () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) => _DarkroomGalleryEditorPage(
+                                      initialItem: item,
+                                      indexLabel:
+                                          '${index + 1}/${filtered.length}',
+                                      onSaveToGallery: widget.onSaveToGallery,
+                                      onEnhanceWithRecipe:
+                                          widget.onEnhanceWithRecipe,
+                                    ),
+                                  ),
+                                );
+                              },
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: (!item.isVideo && file.existsSync())
+                              ? Image.file(file, fit: BoxFit.cover)
+                              : Container(
+                                  color: LumoraColors.surfaceElevated,
+                                  child: Icon(
+                                    item.isVideo
+                                        ? Icons.videocam_rounded
+                                        : Icons.photo_rounded,
+                                    color: LumoraColors.gold,
+                                  ),
+                                ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 void showLumoraMediaSheet(
   BuildContext context, {
   required List<SessionMediaItem> items,

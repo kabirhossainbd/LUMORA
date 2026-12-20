@@ -59,6 +59,7 @@ flutter:
 
   assets:
     - assets/images/intro_lens_bg.png
+    - assets/images/home_hero_bg.png
 
   fonts:
     - family: Manrope

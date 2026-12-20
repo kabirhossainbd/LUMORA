@@ -45,106 +45,175 @@ Future<void> showModeSelectorSheet(
     builder: (ctx) => SafeArea(
       child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-        children: [
+        child: _ModeGridContent(
+          activeMode: activeMode,
+          supportsMacro: supportsMacro,
+          supportsSlowMo: supportsSlowMo,
+          showHeader: true,
+          onSelect: (mode) {
+            Navigator.of(ctx).pop();
+            onSelectMode(mode);
+          },
+        ),
+      ),
+    ),
+  );
+}
+
+class LumoraModeSelectorScreen extends StatelessWidget {
+  const LumoraModeSelectorScreen({
+    super.key,
+    required this.activeMode,
+    required this.onSelectMode,
+    this.supportsMacro = false,
+    this.supportsSlowMo = false,
+  });
+
+  final LumoraCameraMode activeMode;
+  final ValueChanged<LumoraCameraMode> onSelectMode;
+  final bool supportsMacro;
+  final bool supportsSlowMo;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: LumoraTokens.obsidianBlack,
+      appBar: AppBar(
+        backgroundColor: LumoraTokens.obsidianBlack,
+        surfaceTintColor: Colors.transparent,
+        title: const Text('Select Mode', style: LumoraTokens.titleMedium),
+      ),
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+          child: _ModeGridContent(
+            activeMode: activeMode,
+            supportsMacro: supportsMacro,
+            supportsSlowMo: supportsSlowMo,
+            showHeader: false,
+            onSelect: (mode) {
+              Navigator.of(context).pop();
+              onSelectMode(mode);
+            },
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ModeGridContent extends StatelessWidget {
+  const _ModeGridContent({
+    required this.activeMode,
+    required this.supportsMacro,
+    required this.supportsSlowMo,
+    required this.showHeader,
+    required this.onSelect,
+  });
+
+  final LumoraCameraMode activeMode;
+  final bool supportsMacro;
+  final bool supportsSlowMo;
+  final bool showHeader;
+  final ValueChanged<LumoraCameraMode> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (showHeader) ...[
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               const Text('Select Mode', style: LumoraTokens.titleMedium),
               IconButton(
-                onPressed: () => Navigator.of(ctx).pop(),
+                onPressed: () => Navigator.of(context).pop(),
                 icon: const Icon(Icons.close),
               ),
             ],
           ),
           const SizedBox(height: LumoraTokens.md),
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 3,
-              mainAxisSpacing: 10,
-              crossAxisSpacing: 10,
-              childAspectRatio: 0.96,
-            ),
-            itemCount: LumoraCameraMode.values.length,
-            itemBuilder: (ctx, i) {
-              final mode = LumoraCameraMode.values[i];
-              final selected = mode == activeMode;
-              final hardwareSupported = switch (mode) {
-                LumoraCameraMode.macro => supportsMacro,
-                LumoraCameraMode.slowMo => supportsSlowMo,
-                _ => true,
-              };
-              final enabled = mode.isImplemented && hardwareSupported;
+        ],
+        GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 3,
+            mainAxisSpacing: 10,
+            crossAxisSpacing: 10,
+            childAspectRatio: 0.96,
+          ),
+          itemCount: LumoraCameraMode.values.length,
+          itemBuilder: (ctx, i) {
+            final mode = LumoraCameraMode.values[i];
+            final selected = mode == activeMode;
+            final hardwareSupported = switch (mode) {
+              LumoraCameraMode.macro => supportsMacro,
+              LumoraCameraMode.slowMo => supportsSlowMo,
+              _ => true,
+            };
+            final enabled = mode.isImplemented && hardwareSupported;
 
-              return InkWell(
-                onTap: enabled
-                    ? () {
-                        Navigator.of(ctx).pop();
-                        onSelectMode(mode);
-                      }
-                    : null,
-                borderRadius: BorderRadius.circular(LumoraTokens.radiusMd),
-                child: Opacity(
-                  opacity: enabled ? 1.0 : 0.42,
-                  child: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
+            return InkWell(
+              onTap: enabled ? () => onSelect(mode) : null,
+              borderRadius: BorderRadius.circular(LumoraTokens.radiusMd),
+              child: Opacity(
+                opacity: enabled ? 1.0 : 0.42,
+                child: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? LumoraTokens.primaryAccentSoft
+                        : LumoraTokens.elevatedSurface,
+                    borderRadius: BorderRadius.circular(LumoraTokens.radiusMd),
+                    border: Border.all(
                       color: selected
-                          ? LumoraTokens.primaryAccentSoft
-                          : LumoraTokens.elevatedSurface,
-                      borderRadius: BorderRadius.circular(LumoraTokens.radiusMd),
-                      border: Border.all(
+                          ? LumoraTokens.primaryAccent
+                          : LumoraTokens.divider,
+                    ),
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        mode.icon,
                         color: selected
                             ? LumoraTokens.primaryAccent
-                            : LumoraTokens.divider,
+                            : LumoraTokens.primaryText,
+                        size: 24,
                       ),
-                    ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          mode.icon,
+                      const SizedBox(height: 6),
+                      Text(
+                        mode.label,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
                           color: selected
                               ? LumoraTokens.primaryAccent
                               : LumoraTokens.primaryText,
-                          size: 24,
                         ),
-                        const SizedBox(height: 6),
-                        Text(
-                          mode.label,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: selected
-                                ? LumoraTokens.primaryAccent
-                                : LumoraTokens.primaryText,
-                          ),
-                          textAlign: TextAlign.center,
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        enabled ? mode.subtitle : 'Hardware / Phase 2+',
+                        style: const TextStyle(
+                          fontSize: 9,
+                          color: LumoraTokens.secondaryText,
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          enabled ? mode.subtitle : 'Hardware / Phase 2+',
-                          style: const TextStyle(
-                            fontSize: 9,
-                            color: LumoraTokens.secondaryText,
-                          ),
-                          textAlign: TextAlign.center,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                    ),
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
                   ),
                 ),
-              );
-            },
-          ),
-        ],
-      ),
-      ),
-    ),
-  );
+              ),
+            );
+          },
+        ),
+      ],
+    );
+  }
 }

@@ -10,6 +10,7 @@ import 'camera/lut_presets.dart';
 import 'commercial/entitlement_service.dart';
 import 'features/camera/mode_selector_sheet.dart';
 import 'features/filters/filters_screen.dart';
+import 'features/home/home_dashboard.dart';
 import 'features/premium/premium_screen.dart';
 import 'features/splash/splash_screen.dart';
 import 'ui/lumora_theme.dart';
@@ -20,16 +21,23 @@ import 'ui/widgets/settings_screen.dart';
 import 'ui/widgets/shutter_button.dart';
 import 'ui/widgets/zoom_arc_wheel.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle.light);
-  runApp(const LumoraApp());
+  final client = LumoraCameraClient();
+  final prefs = await client.getAppPrefs();
+  runApp(LumoraApp(cameraClient: client, initialPrefs: prefs));
 }
 
 class LumoraApp extends StatelessWidget {
-  const LumoraApp({super.key, this.cameraClient});
+  const LumoraApp({
+    super.key,
+    this.cameraClient,
+    this.initialPrefs = const AppPrefsStatus(),
+  });
 
   final LumoraCameraClient? cameraClient;
+  final AppPrefsStatus initialPrefs;
 
   @override
   Widget build(BuildContext context) {
@@ -39,17 +47,25 @@ class LumoraApp extends StatelessWidget {
       theme: buildLumoraTheme(),
       home: LumoraHomePage(
         cameraClient: cameraClient ?? LumoraCameraClient(),
+        initialPrefs: initialPrefs,
       ),
     );
   }
 }
 
+enum _AppStage { onboarding, home, camera }
+
 enum _CaptureMode { photo, video, pro, portrait, night, macro, slowMo }
 
 class LumoraHomePage extends StatefulWidget {
-  const LumoraHomePage({super.key, required this.cameraClient});
+  const LumoraHomePage({
+    super.key,
+    required this.cameraClient,
+    this.initialPrefs = const AppPrefsStatus(),
+  });
 
   final LumoraCameraClient cameraClient;
+  final AppPrefsStatus initialPrefs;
 
   @override
   State<LumoraHomePage> createState() => _LumoraHomePageState();
@@ -63,7 +79,9 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
   CameraCapability? _selectedCamera;
   String? _error;
   bool _loading = false;
-  bool _showIntro = true;
+  late _AppStage _stage;
+  late AppPrefsStatus _appPrefs;
+  LumoraCameraMode? _pendingModeAfterInit;
   bool _showProWheel = false;
   bool _mockPreviewActive = false;
   _CaptureMode _mode = _CaptureMode.photo;
@@ -122,6 +140,9 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
   @override
   void initState() {
     super.initState();
+    _appPrefs = widget.initialPrefs;
+    _stage =
+        _appPrefs.onboardingSeen ? _AppStage.home : _AppStage.onboarding;
     _telemetrySub = widget.cameraClient.telemetryStream.listen(
       (t) {
         if (!mounted) return;
@@ -141,10 +162,39 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
     );
   }
 
-  void _enterCameraFromIntro() {
+  void _completeOnboarding() {
     HapticFeedback.selectionClick();
-    setState(() => _showIntro = false);
+    unawaited(widget.cameraClient.setOnboardingSeen(seen: true));
+    setState(() => _stage = _AppStage.home);
+  }
+
+  void _openCameraFromHome({
+    LumoraCameraMode? initialMode,
+    int timerSeconds = 0,
+  }) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _stage = _AppStage.camera;
+      _pendingModeAfterInit = initialMode;
+      _timerSeconds = timerSeconds;
+    });
     _initializeCamera();
+  }
+
+  Future<void> _returnToHome() async {
+    if (_isRecording) {
+      _showToast('Stop recording before leaving camera.');
+      return;
+    }
+    HapticFeedback.selectionClick();
+    await widget.cameraClient.stopPreview();
+    final prefs = await widget.cameraClient.getAppPrefs();
+    if (!mounted) return;
+    setState(() {
+      _preview = null;
+      _appPrefs = prefs;
+      _stage = _AppStage.home;
+    });
   }
 
   @override
@@ -188,6 +238,11 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
       });
       if (perms.allGranted && defaultCam != null) {
         await _startPreviewFor(defaultCam);
+        final pending = _pendingModeAfterInit;
+        _pendingModeAfterInit = null;
+        if (pending != null && mounted) {
+          await _applyCaptureMode(pending);
+        }
       }
     } on PlatformException catch (e) {
       if (!mounted) return;
@@ -689,20 +744,94 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: LumoraColors.obsidian,
+    if (_stage == _AppStage.onboarding) {
+      return Scaffold(
+        backgroundColor: LumoraColors.obsidian,
+        body: LumoraSplashView(onEnterCamera: _completeOnboarding),
+      );
+    }
+    if (_stage == _AppStage.home) {
+      final photoCount = _sessionMedia.where((m) => !m.isVideo).length;
+      final videoCount = _sessionMedia.where((m) => m.isVideo).length;
+      return LumoraHomeDashboard(
+        isPro: _entitlements.currentTier == LumoraTier.proStudio,
+        storageTotalBytes: _appPrefs.storageTotalBytes,
+        storageUsedBytes: _appPrefs.storageUsedBytes,
+        photoCount: photoCount,
+        videoCount: videoCount,
+        sessionMedia: _sessionMedia,
+        selectedLutIndex: _selectedLutIndex,
+        onSelectLutAndOpen: (idx) {
+          _selectLut(idx);
+          _openCameraFromHome();
+        },
+        onOpenCamera: () => _openCameraFromHome(),
+        onOpenMode: (mode) => _openCameraFromHome(initialMode: mode),
+        onOpenTimerCamera: () => _openCameraFromHome(timerSeconds: 3),
+        onOpenGallery: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => LumoraGalleryScreen(
+              items: _sessionMedia,
+              onSaveToGallery: _saveMediaToGallery,
+              onEnhanceWithRecipe: _enhanceWithRecipe,
+            ),
+          ),
+        ),
+        onOpenFilters: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => LumoraFiltersScreen(
+              initialPresetIndex: _selectedLutIndex,
+              initialIntensity: _lutIntensity,
+              onApplyPreset: (idx, intensity) {
+                setState(() {
+                  _selectedLutIndex = idx;
+                  _lutIntensity = intensity;
+                });
+                _selectLut(idx);
+                _openCameraFromHome();
+              },
+            ),
+          ),
+        ),
+        onOpenSettings: _openSettings,
+        onOpenPremium: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => LumoraPremiumScreen(
+              entitlements: _entitlements,
+              onTierChanged: (tier) =>
+                  setState(() => _entitlements.setTier(tier)),
+            ),
+          ),
+        ),
+        onOpenModeSheet: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => LumoraModeSelectorScreen(
+              activeMode: LumoraCameraMode.photo,
+              supportsMacro:
+                  (_selectedCamera?.minimumFocusDistanceDiopters ?? 0.0) > 0.0,
+              supportsSlowMo: _selectedCamera?.targetFpsRanges
+                      .any((r) => r[1] >= 60) ??
+                  false,
+              onSelectMode: (m) => _openCameraFromHome(initialMode: m),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          _returnToHome();
+        }
+      },
+      child: Scaffold(
+        backgroundColor: LumoraColors.obsidian,
       body: SafeArea(
         child: AnimatedSwitcher(
-          duration: const Duration(milliseconds: 350),
-          child: _showIntro
-              ? LumoraSplashView(onEnterCamera: _enterCameraFromIntro)
-              : _loading
-                  ? const Center(
-                      child: CircularProgressIndicator(
-                        color: LumoraColors.gold,
-                      ),
-                    )
-                  : _error != null
+          duration: const Duration(milliseconds: 280),
+          child: _error != null
                 ? Center(
                     child: Container(
                       margin: const EdgeInsets.all(24),
@@ -785,6 +914,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                   ),
         ),
       ),
+      ),
     );
   }
 
@@ -795,22 +925,33 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
         ? LumoraColors.crimson
         : LumoraColors.emerald;
 
-    const compactConstraints = BoxConstraints(minWidth: 36, minHeight: 36);
+    const compactConstraints = BoxConstraints.tightFor(width: 34, height: 34);
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
       child: Row(
         children: [
+          IconButton(
+            constraints: compactConstraints,
+            padding: EdgeInsets.zero,
+            onPressed: _isRecording ? null : _returnToHome,
+            icon: const Icon(
+              Icons.arrow_back_ios_new_rounded,
+              size: 18,
+              color: LumoraColors.textPrimary,
+            ),
+            tooltip: 'Home',
+          ),
           const Text(
             'LUMORA',
             style: TextStyle(
-              fontSize: 14,
+              fontSize: 13,
               fontWeight: FontWeight.w700,
-              letterSpacing: 2.2,
+              letterSpacing: 1.8,
               color: LumoraColors.textPrimary,
             ),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 5),
           GestureDetector(
             onTap: () => Navigator.of(context).push(
               MaterialPageRoute<void>(
@@ -834,73 +975,90 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
               child: Text(
                 isPro ? 'PRO' : 'FREE',
                 style: TextStyle(
-                  fontSize: 10,
+                  fontSize: 9.5,
                   fontWeight: FontWeight.w700,
                   color: isPro ? LumoraColors.gold : LumoraColors.textSecondary,
                 ),
               ),
             ),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 5),
           Container(
-            width: 7,
-            height: 7,
+            width: 6,
+            height: 6,
             decoration: BoxDecoration(
               color: thermalColor,
               shape: BoxShape.circle,
             ),
           ),
-          const Spacer(),
-          if (cam != null && cam.flashSupported)
-            IconButton(
-              constraints: compactConstraints,
-              padding: const EdgeInsets.all(6),
-              onPressed: _toggleTorch,
-              icon: Icon(
-                _torchOn ? Icons.flash_on_rounded : Icons.flash_off_rounded,
-                color: _torchOn ? LumoraColors.gold : LumoraColors.textPrimary,
-                size: 20,
+          const SizedBox(width: 4),
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (cam != null && cam.flashSupported)
+                      IconButton(
+                        constraints: compactConstraints,
+                        padding: EdgeInsets.zero,
+                        onPressed: _toggleTorch,
+                        icon: Icon(
+                          _torchOn
+                              ? Icons.flash_on_rounded
+                              : Icons.flash_off_rounded,
+                          color: _torchOn
+                              ? LumoraColors.gold
+                              : LumoraColors.textPrimary,
+                          size: 19,
+                        ),
+                        tooltip: 'Toggle Torch',
+                      ),
+                    IconButton(
+                      constraints: compactConstraints,
+                      padding: EdgeInsets.zero,
+                      onPressed: _preview == null ? null : _cycleTimer,
+                      icon: Badge(
+                        isLabelVisible: _timerSeconds > 0,
+                        label: Text('${_timerSeconds}s'),
+                        backgroundColor: LumoraColors.gold,
+                        textColor: LumoraColors.obsidian,
+                        child: const Icon(Icons.timer_outlined, size: 19),
+                      ),
+                      tooltip: 'Self-Timer',
+                    ),
+                    if (cam != null)
+                      IconButton(
+                        constraints: compactConstraints,
+                        padding: EdgeInsets.zero,
+                        onPressed: _preview == null
+                            ? null
+                            : () {
+                                HapticFeedback.selectionClick();
+                                setState(() => _showProWheel = !_showProWheel);
+                              },
+                        icon: Icon(
+                          Icons.tune_rounded,
+                          size: 19,
+                          color: _showProWheel
+                              ? LumoraColors.gold
+                              : LumoraColors.textPrimary,
+                        ),
+                        tooltip: 'Pro Controls',
+                      ),
+                    IconButton(
+                      constraints: compactConstraints,
+                      padding: EdgeInsets.zero,
+                      onPressed: _openSettings,
+                      icon: const Icon(Icons.settings_outlined, size: 19),
+                      tooltip: 'Settings',
+                    ),
+                  ],
+                ),
               ),
-              tooltip: 'Toggle Torch',
             ),
-          IconButton(
-            constraints: compactConstraints,
-            padding: const EdgeInsets.all(6),
-            onPressed: _preview == null ? null : _cycleTimer,
-            icon: Badge(
-              isLabelVisible: _timerSeconds > 0,
-              label: Text('${_timerSeconds}s'),
-              backgroundColor: LumoraColors.gold,
-              textColor: LumoraColors.obsidian,
-              child: const Icon(Icons.timer_outlined, size: 20),
-            ),
-            tooltip: 'Self-Timer',
-          ),
-          if (cam != null)
-            IconButton(
-              constraints: compactConstraints,
-              padding: const EdgeInsets.all(6),
-              onPressed: _preview == null
-                  ? null
-                  : () {
-                      HapticFeedback.selectionClick();
-                      setState(() => _showProWheel = !_showProWheel);
-                    },
-              icon: Icon(
-                Icons.tune_rounded,
-                size: 20,
-                color: _showProWheel
-                    ? LumoraColors.gold
-                    : LumoraColors.textPrimary,
-              ),
-              tooltip: 'Pro Controls',
-            ),
-          IconButton(
-            constraints: compactConstraints,
-            padding: const EdgeInsets.all(6),
-            onPressed: _openSettings,
-            icon: const Icon(Icons.settings_outlined, size: 20),
-            tooltip: 'Settings',
           ),
         ],
       ),
@@ -937,6 +1095,33 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
 
   Widget _buildViewfinderStage() {
     final cam = _selectedCamera;
+    if (_loading || (_preview == null && cam == null)) {
+      return const ColoredBox(
+        color: Color(0xFF06080D),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.camera_outlined,
+                color: LumoraColors.gold,
+                size: 38,
+              ),
+              SizedBox(height: 12),
+              Text(
+                'INITIALIZING OPTICS',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 2.2,
+                  color: LumoraColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     if (cam == null) {
       return const Center(child: Text('No camera hardware detected.'));
     }

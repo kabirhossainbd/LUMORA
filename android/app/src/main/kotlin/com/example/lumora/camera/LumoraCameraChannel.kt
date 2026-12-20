@@ -56,6 +56,28 @@ class LumoraCameraChannel(
                     ),
                 )
             }
+            "getAppPrefs" -> {
+                val prefs = context.getSharedPreferences("lumora_prefs", Context.MODE_PRIVATE)
+                val stat = android.os.StatFs(context.filesDir.absolutePath)
+                val totalBytes = stat.totalBytes
+                val freeBytes = stat.availableBytes
+                val usedBytes = (totalBytes - freeBytes).coerceAtLeast(0L)
+                result.success(
+                    mapOf(
+                        "onboardingSeen" to prefs.getBoolean("onboarding_seen", false),
+                        "storageTotalBytes" to totalBytes,
+                        "storageUsedBytes" to usedBytes,
+                    ),
+                )
+            }
+            "setOnboardingSeen" -> {
+                val seen = call.argument<Boolean>("seen") ?: true
+                context.getSharedPreferences("lumora_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean("onboarding_seen", seen)
+                    .apply()
+                result.success(null)
+            }
             "requestPermissions" -> {
                 permissionRequester { status ->
                     mainHandler.post { result.success(status) }
