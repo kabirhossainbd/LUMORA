@@ -45,6 +45,13 @@ int lumora_compute_luma_histogram_rgba8(const uint8_t* src_rgba, int width,
                                         int height, int num_bins,
                                         float* out_bins);
 
+/// Fuses multiple RGBA8 burst frames into dst_rgba.
+/// If hdr_mode != 0, performs well-exposedness exposure fusion (bracketed EV).
+/// If hdr_mode == 0, performs ghost-rejected temporal Night denoising.
+int lumora_fuse_burst_rgba8(const uint8_t* const* frames, int num_frames,
+                            uint8_t* dst_rgba, int width, int height,
+                            int hdr_mode);
+
 #ifdef __cplusplus
 }
 #endif

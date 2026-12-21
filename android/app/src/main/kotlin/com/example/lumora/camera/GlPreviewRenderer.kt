@@ -41,6 +41,14 @@ class GlPreviewRenderer(
     private var eglConfig: EGLConfig? = null
     private var eglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var recordingEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var recordingWidth = outputWidth
+    private var recordingHeight = outputHeight
+    @Volatile
+    private var recordingPaused = false
+    @Volatile
+    private var pauseStartNs = 0L
+    @Volatile
+    private var totalPausedNs = 0L
 
     private var program = 0
     private var vaoId = 0
@@ -58,6 +66,8 @@ class GlPreviewRenderer(
     private var histogramEnabled = false
     @Volatile
     private var portraitBokehEnabled = false
+    @Volatile
+    private var beautyLevel = 0f
     @Volatile
     private var focusCenterX = 0.5f
     @Volatile
@@ -79,6 +89,7 @@ class GlPreviewRenderer(
     private var uZebraLoc = -1
     private var uFalseColorLoc = -1
     private var uPortraitBokehLoc = -1
+    private var uBeautyLevelLoc = -1
     private var uFocusCenterLoc = -1
     private var uFrameAspectLoc = -1
     private var uOutputAspectLoc = -1
@@ -170,6 +181,10 @@ class GlPreviewRenderer(
         portraitBokehEnabled = enabled
     }
 
+    fun setBeautyLevel(level: Float) {
+        beautyLevel = level.coerceIn(0f, 1f)
+    }
+
     fun setFocusCenter(x: Float, y: Float) {
         focusCenterX = x.coerceIn(0f, 1f)
         focusCenterY = y.coerceIn(0f, 1f)
@@ -184,13 +199,31 @@ class GlPreviewRenderer(
         totalZoom = total.coerceIn(1f, 50f)
     }
 
-    fun attachRecordingSurface(surface: Surface?) {
+    fun setRecordingPaused(paused: Boolean) {
+        if (paused && !recordingPaused) {
+            pauseStartNs = SystemClock.elapsedRealtimeNanos()
+            recordingPaused = true
+        } else if (!paused && recordingPaused) {
+            totalPausedNs += (SystemClock.elapsedRealtimeNanos() - pauseStartNs).coerceAtLeast(0L)
+            recordingPaused = false
+        }
+    }
+
+    fun attachRecordingSurface(
+        surface: Surface?,
+        width: Int = outputWidth,
+        height: Int = outputHeight,
+    ) {
         val latch = CountDownLatch(1)
         handler.post {
             if (recordingEglSurface != EGL14.EGL_NO_SURFACE) {
                 EGL14.eglDestroySurface(eglDisplay, recordingEglSurface)
                 recordingEglSurface = EGL14.EGL_NO_SURFACE
             }
+            recordingPaused = false
+            totalPausedNs = 0L
+            recordingWidth = width
+            recordingHeight = height
             if (surface != null && eglConfig != null && !released) {
                 val created = EGL14.eglCreateWindowSurface(
                     eglDisplay,
@@ -227,13 +260,17 @@ class GlPreviewRenderer(
             EGL14.eglSwapBuffers(eglDisplay, eglSurface)
 
             val recSurface = recordingEglSurface
-            if (recSurface != EGL14.EGL_NO_SURFACE) {
+            if (recSurface != EGL14.EGL_NO_SURFACE && !recordingPaused) {
                 if (EGL14.eglMakeCurrent(eglDisplay, recSurface, recSurface, eglContext)) {
-                    drawQuad(applyAssists = false)
+                    drawQuad(
+                        applyAssists = false,
+                        targetW = recordingWidth,
+                        targetH = recordingHeight,
+                    )
                     EGLExt.eglPresentationTimeANDROID(
                         eglDisplay,
                         recSurface,
-                        SystemClock.elapsedRealtimeNanos(),
+                        SystemClock.elapsedRealtimeNanos() - totalPausedNs,
                     )
                     EGL14.eglSwapBuffers(eglDisplay, recSurface)
                     EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
@@ -242,8 +279,12 @@ class GlPreviewRenderer(
         }
     }
 
-    private fun drawQuad(applyAssists: Boolean) {
-        GLES30.glViewport(0, 0, outputWidth, outputHeight)
+    private fun drawQuad(
+        applyAssists: Boolean,
+        targetW: Int = outputWidth,
+        targetH: Int = outputHeight,
+    ) {
+        GLES30.glViewport(0, 0, targetW, targetH)
         GLES30.glClearColor(0f, 0f, 0f, 1f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
         GLES30.glUseProgram(program)
@@ -255,6 +296,7 @@ class GlPreviewRenderer(
         GLES30.glUniform1f(uZebraLoc, if (applyAssists && zebraEnabled) 1f else 0f)
         GLES30.glUniform1f(uFalseColorLoc, if (applyAssists && falseColorEnabled) 1f else 0f)
         GLES30.glUniform1f(uPortraitBokehLoc, if (portraitBokehEnabled) 1f else 0f)
+        GLES30.glUniform1f(uBeautyLevelLoc, beautyLevel)
         GLES30.glUniform2f(uFocusCenterLoc, focusCenterX, 1f - focusCenterY)
         GLES30.glUniform1f(uFrameAspectLoc, frameAspect)
         GLES30.glUniform1f(uDigitalZoomLoc, digitalZoom)
@@ -384,6 +426,7 @@ class GlPreviewRenderer(
         uZebraLoc = GLES30.glGetUniformLocation(program, "uZebra")
         uFalseColorLoc = GLES30.glGetUniformLocation(program, "uFalseColor")
         uPortraitBokehLoc = GLES30.glGetUniformLocation(program, "uPortraitBokeh")
+        uBeautyLevelLoc = GLES30.glGetUniformLocation(program, "uBeautyLevel")
         uFocusCenterLoc = GLES30.glGetUniformLocation(program, "uFocusCenter")
         uFrameAspectLoc = GLES30.glGetUniformLocation(program, "uFrameAspect")
         uOutputAspectLoc = GLES30.glGetUniformLocation(program, "uOutputAspect")
@@ -524,6 +567,7 @@ uniform float uFocusPeaking;
 uniform float uZebra;
 uniform float uFalseColor;
 uniform float uPortraitBokeh;
+uniform float uBeautyLevel;
 uniform vec2 uFocusCenter;
 uniform float uFrameAspect;
 uniform float uOutputAspect;
@@ -601,6 +645,22 @@ void main() {
       acc += texture(uCameraTex, vTexCoord - vec2(stepUv.x, -stepUv.y)).rgb;
       color = mix(color, acc / 9.0, blurAmount);
     }
+  }
+
+  if (uBeautyLevel > 0.01) {
+    vec2 bStep = uTexelSize * 2.2;
+    vec3 s0 = texture(uCameraTex, vTexCoord + vec2(bStep.x, 0.0)).rgb;
+    vec3 s1 = texture(uCameraTex, vTexCoord - vec2(bStep.x, 0.0)).rgb;
+    vec3 s2 = texture(uCameraTex, vTexCoord + vec2(0.0, bStep.y)).rgb;
+    vec3 s3 = texture(uCameraTex, vTexCoord - vec2(0.0, bStep.y)).rgb;
+    float cL = luma(color);
+    float w0 = exp(-abs(luma(s0) - cL) * 18.0);
+    float w1 = exp(-abs(luma(s1) - cL) * 18.0);
+    float w2 = exp(-abs(luma(s2) - cL) * 18.0);
+    float w3 = exp(-abs(luma(s3) - cL) * 18.0);
+    vec3 smoothColor = (color + s0 * w0 + s1 * w1 + s2 * w2 + s3 * w3) / (1.0 + w0 + w1 + w2 + w3);
+    float skinWeight = smoothstep(0.01, 0.14, color.r - color.b) * smoothstep(0.15, 0.45, cL);
+    color = mix(color, smoothColor + vec3(0.03 * uBeautyLevel), uBeautyLevel * (0.35 + 0.65 * skinWeight));
   }
 
   if (uLutIntensity > 0.001) {

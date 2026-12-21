@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class LumoraCameraChannel(
     private val context: Context,
     messenger: BinaryMessenger,
-    textureRegistry: TextureRegistry,
+    private val textureRegistry: TextureRegistry,
     private val permissionRequester: ((Map<String, Boolean>) -> Unit) -> Unit,
 ) : MethodChannel.MethodCallHandler {
 
@@ -35,6 +35,10 @@ class LumoraCameraChannel(
     private val thermalMonitor = ThermalMonitor(context)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val engine = Camera2Engine(context, textureRegistry)
+
+    private var playerTextureEntry: TextureRegistry.SurfaceTextureEntry? = null
+    private var playerSurface: android.view.Surface? = null
+    private var mediaPlayer: android.media.MediaPlayer? = null
 
     init {
         channel.setMethodCallHandler(this)
@@ -178,6 +182,11 @@ class LumoraCameraChannel(
                 engine.setPortraitBokeh(enabled)
                 result.success(null)
             }
+            "setBeautyLevel" -> {
+                val level = call.argument<Number>("level")?.toFloat() ?: 0f
+                engine.setBeautyLevel(level)
+                result.success(null)
+            }
             "setFrameAspect" -> {
                 val aspect = call.argument<Number>("aspect")?.toFloat() ?: 0f
                 engine.setFrameAspect(aspect)
@@ -200,13 +209,40 @@ class LumoraCameraChannel(
                     },
                 )
             }
+            "captureBurst" -> {
+                val mode = call.argument<String>("mode") ?: "night"
+                val count = call.argument<Int>("count") ?: 3
+                val replied = AtomicBoolean(false)
+                engine.captureBurst(
+                    mode = mode,
+                    count = count,
+                    onCaptured = { payload ->
+                        if (replied.compareAndSet(false, true)) {
+                            mainHandler.post { result.success(payload) }
+                        }
+                    },
+                    onError = { code, msg ->
+                        if (replied.compareAndSet(false, true)) {
+                            mainHandler.post { result.error(code, msg, null) }
+                        }
+                    },
+                )
+            }
             "startRecording" -> {
+                val width = call.argument<Int>("width") ?: 1920
+                val height = call.argument<Int>("height") ?: 1080
                 val fps = call.argument<Int>("fps") ?: 30
                 val bitrate = call.argument<Int>("bitrate") ?: 16_000_000
+                val muted = call.argument<Boolean>("muted") ?: false
+                val useHevc = call.argument<Boolean>("useHevc") ?: false
                 val replied = AtomicBoolean(false)
                 engine.startRecording(
+                    width = width,
+                    height = height,
                     fps = fps,
                     bitrate = bitrate,
+                    muted = muted,
+                    useHevc = useHevc,
                     onError = { code, msg ->
                         if (replied.compareAndSet(false, true)) {
                             mainHandler.post { result.error(code, msg, null) }
@@ -221,6 +257,125 @@ class LumoraCameraChannel(
             }
             "stopRecording" -> {
                 result.success(engine.stopRecording())
+            }
+            "setRecordingMuted" -> {
+                val muted = call.argument<Boolean>("muted") ?: false
+                engine.setRecordingMuted(muted)
+                result.success(null)
+            }
+            "pauseRecording" -> {
+                engine.pauseRecording()
+                result.success(null)
+            }
+            "resumeRecording" -> {
+                engine.resumeRecording()
+                result.success(null)
+            }
+            "openVideoTexture" -> {
+                val path = call.argument<String>("path")
+                if (path.isNullOrEmpty() || !File(path).exists()) {
+                    result.error("INVALID_ARGS", "Valid video path is required.", null)
+                    return
+                }
+                closeVideoTextureInternal()
+                val entry = textureRegistry.createSurfaceTexture()
+                val surface = android.view.Surface(entry.surfaceTexture())
+                val mp = android.media.MediaPlayer()
+                val replied = AtomicBoolean(false)
+                try {
+                    mp.setDataSource(path)
+                    mp.setSurface(surface)
+                    mp.isLooping = true
+                    mp.setOnPreparedListener { player ->
+                        val w = player.videoWidth.coerceAtLeast(1)
+                        val h = player.videoHeight.coerceAtLeast(1)
+                        entry.surfaceTexture().setDefaultBufferSize(w, h)
+                        player.start()
+                        if (replied.compareAndSet(false, true)) {
+                            mainHandler.post {
+                                result.success(
+                                    mapOf(
+                                        "textureId" to entry.id(),
+                                        "width" to w,
+                                        "height" to h,
+                                        "durationMs" to player.duration,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    mp.setOnErrorListener { _, what, extra ->
+                        if (replied.compareAndSet(false, true)) {
+                            mainHandler.post {
+                                result.error("PLAYER_ERROR", "MediaPlayer error $what/$extra", null)
+                            }
+                        }
+                        true
+                    }
+                    playerTextureEntry = entry
+                    playerSurface = surface
+                    mediaPlayer = mp
+                    mp.prepareAsync()
+                } catch (err: Throwable) {
+                    closeVideoTextureInternal()
+                    if (replied.compareAndSet(false, true)) {
+                        result.error("PLAYER_ERROR", err.message ?: "Failed to open video", null)
+                    }
+                }
+            }
+            "setVideoTexturePlayback" -> {
+                val mp = mediaPlayer
+                if (mp != null) {
+                    val playing = call.argument<Boolean>("playing")
+                    val muted = call.argument<Boolean>("muted")
+                    val looping = call.argument<Boolean>("looping")
+                    val speed = call.argument<Number>("speed")?.toFloat()
+                    runCatching {
+                        if (playing != null) {
+                            if (playing && !mp.isPlaying) mp.start()
+                            else if (!playing && mp.isPlaying) mp.pause()
+                        }
+                        if (muted != null) {
+                            val v = if (muted) 0f else 1f
+                            mp.setVolume(v, v)
+                        }
+                        if (looping != null) {
+                            mp.isLooping = looping
+                        }
+                        if (speed != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            mp.playbackParams = mp.playbackParams.setSpeed(speed.coerceIn(0.25f, 2.0f))
+                        }
+                    }
+                }
+                result.success(null)
+            }
+            "seekVideoTexture" -> {
+                val posMs = call.argument<Int>("positionMs") ?: 0
+                runCatching { mediaPlayer?.seekTo(posMs.coerceAtLeast(0)) }
+                result.success(null)
+            }
+            "getVideoTexturePosition" -> {
+                val mp = mediaPlayer
+                val pos = runCatching { mp?.currentPosition ?: 0 }.getOrDefault(0)
+                val playing = runCatching { mp?.isPlaying ?: false }.getOrDefault(false)
+                result.success(mapOf("positionMs" to pos, "isPlaying" to playing))
+            }
+            "closeVideoTexture" -> {
+                closeVideoTextureInternal()
+                result.success(null)
+            }
+            "playVideo" -> {
+                val path = call.argument<String>("path")
+                if (path.isNullOrEmpty() || !File(path).exists()) {
+                    result.error("INVALID_ARGS", "Valid video path is required.", null)
+                    return
+                }
+                val intent = android.content.Intent(context, LumoraVideoPlayerActivity::class.java).apply {
+                    putExtra(LumoraVideoPlayerActivity.EXTRA_VIDEO_PATH, path)
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+                result.success(null)
             }
             "processPhoto" -> {
                 val originalPath = call.argument<String>("originalPath")
@@ -261,6 +416,60 @@ class LumoraCameraChannel(
                     }
                 }.start()
             }
+            "listSessionMedia" -> {
+                Thread {
+                    val files = context.filesDir.listFiles()
+                        ?.filter { f ->
+                            val name = f.name
+                            name.startsWith("lumora_") &&
+                                !name.endsWith("_preview_tmp.jpg") &&
+                                !name.endsWith("_processed.jpg") &&
+                                !name.endsWith("_thumb.jpg") &&
+                                (name.endsWith(".jpg") || name.endsWith(".dng") || name.endsWith(".mp4"))
+                        }
+                        ?.sortedByDescending { it.lastModified() }
+                        ?.take(100)
+                        ?: emptyList()
+                    val items = files.map { f ->
+                        val isVid = f.name.endsWith(".mp4")
+                        val thumb = if (isVid) {
+                            File(f.parentFile, "${f.nameWithoutExtension}_thumb.jpg")
+                                .takeIf { it.exists() }?.absolutePath
+                        } else {
+                            null
+                        }
+                        val processed = if (!isVid) {
+                            File(f.parentFile, "${f.nameWithoutExtension}_processed.jpg")
+                                .takeIf { it.exists() }?.absolutePath
+                        } else {
+                            null
+                        }
+                        buildMap<String, Any> {
+                            put("path", processed ?: f.absolutePath)
+                            put("originalPath", f.absolutePath)
+                            put("isVideo", isVid)
+                            put("title", if (isVid) "VIDEO" else if (f.name.endsWith(".dng")) "RAW DNG" else "PHOTO")
+                            if (thumb != null) put("thumbnailPath", thumb)
+                        }
+                    }
+                    mainHandler.post { result.success(items) }
+                }.start()
+            }
+            "deleteMediaFile" -> {
+                val path = call.argument<String>("path")
+                if (!path.isNullOrEmpty()) {
+                    runCatching {
+                        val f = File(path)
+                        val base = f.nameWithoutExtension
+                        f.delete()
+                        File(f.parentFile, "${base}_thumb.jpg").delete()
+                        File(f.parentFile, "${base}_preview_tmp.jpg").delete()
+                        File(f.parentFile, "${base}_processed.jpg").delete()
+                        File(f.parentFile, "${base}.lumora.json").delete()
+                    }
+                }
+                result.success(null)
+            }
             else -> result.notImplemented()
         }
     }
@@ -270,9 +479,43 @@ class LumoraCameraChannel(
         recipe: Map<String, Any?>,
         cubeText: String?,
     ): Map<String, Any> {
-        val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
-        val bmp = BitmapFactory.decodeFile(originalPath, opts)
+        val maxEdge = (recipe["maxEdge"] as? Number)?.toInt() ?: 0
+        val rotationTurns = ((recipe["rotationQuarterTurns"] as? Number)?.toInt() ?: 0) % 4
+
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(originalPath, boundsOpts)
+        var sampleSize = 1
+        if (maxEdge > 0 && boundsOpts.outWidth > 0 && boundsOpts.outHeight > 0) {
+            val longEdge = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+            while (longEdge / (sampleSize * 2) >= maxEdge) {
+                sampleSize *= 2
+            }
+        }
+        val opts = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inSampleSize = sampleSize
+        }
+        var bmp = BitmapFactory.decodeFile(originalPath, opts)
             ?: error("Unable to decode $originalPath")
+        if (maxEdge > 0 && maxOf(bmp.width, bmp.height) > maxEdge) {
+            val scale = maxEdge.toFloat() / maxOf(bmp.width, bmp.height).toFloat()
+            val scaled = android.graphics.Bitmap.createScaledBitmap(
+                bmp,
+                (bmp.width * scale).toInt().coerceAtLeast(1),
+                (bmp.height * scale).toInt().coerceAtLeast(1),
+                true,
+            )
+            if (scaled !== bmp) bmp.recycle()
+            bmp = scaled
+        }
+        if (rotationTurns != 0) {
+            val mat = android.graphics.Matrix().apply { postRotate(90f * rotationTurns) }
+            val rotated = android.graphics.Bitmap.createBitmap(
+                bmp, 0, 0, bmp.width, bmp.height, mat, true,
+            )
+            if (rotated !== bmp) bmp.recycle()
+            bmp = rotated
+        }
         val w = bmp.width
         val h = bmp.height
         val srcBuf = ByteBuffer.allocate(w * h * 4)
@@ -306,19 +549,22 @@ class LumoraCameraChannel(
 
         val origFile = File(originalPath)
         val baseName = origFile.nameWithoutExtension
-        val processedFile = File(origFile.parentFile, "${baseName}_processed.jpg")
+        val suffix = if (maxEdge > 0) "_preview_tmp.jpg" else "_processed.jpg"
+        val processedFile = File(origFile.parentFile, "${baseName}$suffix")
         FileOutputStream(processedFile).use { out ->
-            outBmp.compress(Bitmap.CompressFormat.JPEG, 95, out)
+            outBmp.compress(Bitmap.CompressFormat.JPEG, if (maxEdge > 0) 88 else 95, out)
         }
         outBmp.recycle()
 
         val sidecarFile = File(origFile.parentFile, "${baseName}.lumora.json")
-        val json = JSONObject(recipe).apply {
-            put("originalPath", originalPath)
-            put("processedPath", processedFile.absolutePath)
-            put("engineVersion", LumoraNativeBridge.nativeEngineVersion())
+        if (maxEdge <= 0) {
+            val json = JSONObject(recipe).apply {
+                put("originalPath", originalPath)
+                put("processedPath", processedFile.absolutePath)
+                put("engineVersion", LumoraNativeBridge.nativeEngineVersion())
+            }
+            sidecarFile.writeText(json.toString(2))
         }
-        sidecarFile.writeText(json.toString(2))
 
         return mapOf(
             "originalPath" to originalPath,
@@ -366,7 +612,18 @@ class LumoraCameraChannel(
         return uri.toString()
     }
 
+    private fun closeVideoTextureInternal() {
+        runCatching { mediaPlayer?.stop() }
+        runCatching { mediaPlayer?.release() }
+        mediaPlayer = null
+        runCatching { playerSurface?.release() }
+        playerSurface = null
+        runCatching { playerTextureEntry?.release() }
+        playerTextureEntry = null
+    }
+
     fun dispose() {
+        closeVideoTextureInternal()
         LumoraNativeBridge.nativeUnregisterEngine()
         channel.setMethodCallHandler(null)
         telemetryChannel.setStreamHandler(null)

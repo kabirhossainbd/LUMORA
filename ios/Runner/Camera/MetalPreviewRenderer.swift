@@ -13,6 +13,12 @@ final class MetalPreviewRenderer: NSObject, FlutterTexture {
   private var computePipeline: MTLComputePipelineState?
   private var lutTexture: MTLTexture?
   private var lutIntensity: Float = 0.0
+  private var focusPeakingEnabled = false
+  private var zebrasEnabled = false
+  private var falseColorEnabled = false
+  private var histogramEnabled = false
+  private var portraitBokehEnabled = false
+  private var frameAspect: Float = 0.0
 
   private let lock = NSLock()
   private var latestOutputBuffer: CVPixelBuffer?
@@ -197,5 +203,26 @@ final class MetalPreviewRenderer: NSObject, FlutterTexture {
     lock.lock()
     defer { lock.unlock() }
     return latestOutputBuffer
+  }
+
+  func setAssists(focusPeaking: Bool, zebras: Bool, falseColor: Bool, histogram: Bool) {
+    lock.lock()
+    focusPeakingEnabled = focusPeaking
+    zebrasEnabled = zebras
+    falseColorEnabled = falseColor
+    histogramEnabled = histogram
+    lock.unlock()
+  }
+
+  func setPortraitBokeh(_ enabled: Bool) {
+    lock.lock()
+    portraitBokehEnabled = enabled
+    lock.unlock()
+  }
+
+  func setFrameAspect(_ aspect: Float) {
+    lock.lock()
+    frameAspect = aspect
+    lock.unlock()
   }
 }

@@ -39,4 +39,8 @@ bool ProcessRgba8Image(const uint8_t* src_rgba, uint8_t* dst_rgba, int width,
 bool ComputeLumaHistogramRgba8(const uint8_t* src_rgba, int width, int height,
                                int num_bins, float* out_bins);
 
+/// Fuses multiple RGBA8 burst frames (temporal Night denoise or HDR exposure fusion).
+bool FuseBurstRgba8(const uint8_t* const* frames, int num_frames,
+                    uint8_t* dst_rgba, int width, int height, bool hdr_mode);
+
 }  // namespace lumora

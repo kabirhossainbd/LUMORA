@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../core/design/lumora_tokens.dart';
@@ -16,4 +17,11 @@ class LumoraColors {
   static const Color textSecondary = LumoraTokens.secondaryText;
 }
 
-ThemeData buildLumoraTheme() => buildLumoraDesignTheme();
+ThemeData buildLumoraTheme() => buildLumoraDesignTheme().copyWith(
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+        },
+      ),
+    );

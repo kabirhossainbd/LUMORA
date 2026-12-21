@@ -2,22 +2,20 @@
 
 ## Status Overview
 
-- **Phase 0 (Repository Audit):** Completed. Existing Flutter + Native Android Camera2/GLES30 + iOS AVFoundation/Metal + C++17 engine audited and preserved.
-- **Phase 1 (Design System & 10-Screen UI Prototype):** Completed. Ready for review before Phase 2.
+- **Phase 0 — Repository Audit:** Completed. `IMPLEMENTATION_AUDIT.md`, `FEATURE_STATUS_MATRIX.md`, `ARCHITECTURE_REVIEW.md`, `PERFORMANCE_BASELINE.md`, `TECHNICAL_RISK_REGISTER.md`, and `MASTER_IMPLEMENTATION_ROADMAP.md` created.
+- **Phase 1 — Architecture & Capability Engine:** Completed. Upgraded `CapabilityProbe.kt` & `CapabilityProbe.swift` (`maxPhotoSize`, `supportedVideoSizes`, `supportsHevc`, `supportsStabilization`, fixed iOS `focalLengthsMm`), clamped zoom UI to `cam.maxZoom`, and extracted `lib/features/camera/widgets/camera_hud_widgets.dart`.
+- **Phase 2 — Camera Session & Still Capture Fix:** Completed. Decoupled `ImageReader` still size from 1080p preview to full JPEG sensor resolution, inherited manual `ISO`/`Shutter`/`WB`/`Focus`/`EV`/`Flash`/`Zoom` into `TEMPLATE_STILL_CAPTURE`, preserved EXIF metadata on cropped JPEGs, and enabled high-res still capture on iOS.
+- **Phase 3 — iOS Native Channel Parity:** Completed. Implemented `getAppPrefs`, `setOnboardingSeen`, `setExposureEv`, `setAssists`, `setStabilization`, `setAeLock`, `setPortraitBokeh`, `setFrameAspect`, `setRecordingMuted`, and `AVPlayer` + `FlutterTexture` video playback in `LumoraCameraChannel.swift`.
+- **Phase 4 — Pro Photography:** Completed. Added C++17 `lumora_fuse_burst_rgba8` (Night temporal denoise + HDR EV exposure fusion), Camera2 RAW+JPEG dual capture, `session.captureBurst`, and Flutter `HDR` / `Night` burst integration.
+- **Phase 5 — Pro Video:** Completed. Verified GL assist isolation on recording surface (`drawQuad(applyAssists = false)`), added 4K GL viewport, HEVC (`H.265`) encoding, `Pause`/`Resume` recording with monotonic PTS compensation, and capability-gated `1080P/4K` + `H.264/HEVC` + `PAUSE/RESUME` pills in the Pro Video HUD.
+- **Phase 6 — Shared C++17 Darkroom Editor & GPU Beauty:** Completed. Replaced approximate `ColorFilter.matrix` preview with debounced C++17 `processPhoto(..., maxEdge: 960)` 1:1 preview, added `Temp K`, `Tint`, and `Rotate 90°`, and implemented edge-preserving skin-aware GPU Beauty (`uBeautyLevel`) in `GlPreviewRenderer.kt` + `BEAUTY` pill in Flutter.
+- **Phase 7 — Persistent Gallery:** Completed. Added native `listSessionMedia` & `deleteMediaFile` on Android & iOS, startup media loading in `main.dart`, and `Favorites` filtering in `media_sheet.dart`.
 
-## Implemented Screens
+## Verification Status
 
-1. **Screen 01 — Splash:** `lib/features/splash/splash_screen.dart`
-2. **Screen 02 — Main Camera:** `lib/main.dart`
-3. **Screen 03 — Pro Controls:** `lib/ui/widgets/pro_controls_sheet.dart`
-4. **Screen 04 — Video Recording:** `lib/main.dart` (`Video` mode + timer + native MediaCodec/AVAssetWriter)
-5. **Screen 05 — Camera Mode Selector:** `lib/features/camera/mode_selector_sheet.dart`
-6. **Screen 06 — Camera Settings:** `lib/ui/widgets/settings_screen.dart`
-7. **Screen 07 — Media Gallery:** `lib/ui/widgets/media_sheet.dart`
-8. **Screen 08 — Photo Editor:** `lib/ui/widgets/media_sheet.dart` (`_DarkroomGalleryEditorPage`)
-9. **Screen 09 — Cinematic Filters:** `lib/features/filters/filters_screen.dart`
-10. **Screen 10 — Premium:** `lib/features/premium/premium_screen.dart`
-
-## Next Recommended Task
-
-- Review Phase 1 UI prototype and approve before proceeding to Phase 2 device validation.
+- `flutter analyze`: `No issues found!`
+- `flutter test` (`test/widget_test.dart`): `All tests passed!` (2/2 tests)
+- `ctest --test-dir engine/build --output-on-failure`: `1/1 Test #1: lumora_engine_unit_tests ... Passed`
+- `./gradlew compileDebugKotlin`: `BUILD SUCCESSFUL`
+- `xcrun swiftc -parse ios/Runner/Camera/*.swift`: Passed (`exit code 0`)
+- **Remaining:** Physical Android & iOS device matrix profiling (`PERFORMANCE_BASELINE.md`), Play Billing / StoreKit 2 integration, and store release packaging.

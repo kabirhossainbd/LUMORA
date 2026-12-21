@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +8,7 @@ import 'camera/camera_contract_v1.dart';
 import 'camera/lut_presets.dart';
 import 'commercial/entitlement_service.dart';
 import 'features/camera/mode_selector_sheet.dart';
+import 'features/camera/widgets/camera_hud_widgets.dart';
 import 'features/filters/filters_screen.dart';
 import 'features/home/home_dashboard.dart';
 import 'features/premium/premium_screen.dart';
@@ -19,6 +19,7 @@ import 'ui/widgets/media_sheet.dart';
 import 'ui/widgets/pro_wheel.dart';
 import 'ui/widgets/settings_screen.dart';
 import 'ui/widgets/shutter_button.dart';
+import 'ui/widgets/video_player_screen.dart';
 import 'ui/widgets/zoom_arc_wheel.dart';
 
 Future<void> main() async {
@@ -92,6 +93,11 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
 
   int _selectedVideoBitrate = 16000000;
   int _selectedVideoFps = 30;
+  bool _videoIs4k = false;
+  bool _videoUseHevc = false;
+  bool _isRecordingPaused = false;
+  bool _videoMuted = false;
+  bool _proVideoEnabled = false;
   int _selectedLutIndex = 0;
   double _lutIntensity = 1.0;
   int _timerSeconds = 0;
@@ -119,6 +125,8 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
   bool _showLevel = false;
   bool _aeLocked = false;
   bool _stabilization = false;
+  bool _hdrEnabled = false;
+  double _beautyLevel = 0.0;
   bool _showZoomArc = false;
   double _evValue = 0.0;
   int _frameGuideIndex = 0; // 0: FULL, 1: 16:9, 2: 2.39:1, 3: 4:3
@@ -143,6 +151,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
     _appPrefs = widget.initialPrefs;
     _stage =
         _appPrefs.onboardingSeen ? _AppStage.home : _AppStage.onboarding;
+    unawaited(_loadSavedSessionMedia());
     _telemetrySub = widget.cameraClient.telemetryStream.listen(
       (t) {
         if (!mounted) return;
@@ -162,6 +171,32 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
     );
   }
 
+  Future<void> _loadSavedSessionMedia() async {
+    final entries = await widget.cameraClient.listSessionMedia();
+    if (!mounted || entries.isEmpty) return;
+    final loaded = entries
+        .map(
+          (e) => SessionMediaItem(
+            path: (e['path'] as String?) ?? '',
+            originalPath: e['originalPath'] as String?,
+            title: (e['title'] as String?) ?? 'PHOTO',
+            isVideo: (e['isVideo'] as bool?) ?? false,
+            thumbnailPath: e['thumbnailPath'] as String?,
+          ),
+        )
+        .where((item) => item.path.isNotEmpty)
+        .toList();
+    if (loaded.isEmpty) return;
+    setState(() {
+      final existingPaths = _sessionMedia.map((m) => m.path).toSet();
+      for (final item in loaded) {
+        if (!existingPaths.contains(item.path)) {
+          _sessionMedia.add(item);
+        }
+      }
+    });
+  }
+
   void _completeOnboarding() {
     HapticFeedback.selectionClick();
     unawaited(widget.cameraClient.setOnboardingSeen(seen: true));
@@ -179,6 +214,71 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
       _timerSeconds = timerSeconds;
     });
     _initializeCamera();
+  }
+
+  Future<void> _confirmExitApp() async {
+    HapticFeedback.selectionClick();
+    final shouldExit = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: LumoraColors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: const BorderSide(color: LumoraColors.hairline),
+        ),
+        title: const Row(
+          children: [
+            Icon(
+              Icons.power_settings_new_rounded,
+              color: LumoraColors.gold,
+              size: 22,
+            ),
+            SizedBox(width: 10),
+            Text(
+              'Exit LUMORA?',
+              style: TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w700,
+                color: LumoraColors.textPrimary,
+              ),
+            ),
+          ],
+        ),
+        content: const Text(
+          'Are you sure you want to close the app?',
+          style: TextStyle(
+            fontSize: 13.5,
+            color: LumoraColors.textSecondary,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text(
+              'Stay',
+              style: TextStyle(color: LumoraColors.textSecondary),
+            ),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: LumoraColors.gold,
+              foregroundColor: LumoraColors.obsidian,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+            ),
+            child: const Text(
+              'Exit',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (shouldExit == true) {
+      SystemNavigator.pop();
+    }
   }
 
   Future<void> _returnToHome() async {
@@ -325,9 +425,26 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
     setState(() => _torchOn = next);
   }
 
+  double _maxHardwareZoom() {
+    return (_selectedCamera?.maxZoom ?? 8.0).clamp(1.0, 50.0);
+  }
+
+  List<double> _buildZoomStops(double maxZoom) {
+    final stops = <double>[1.0];
+    if (maxZoom >= 2.0) stops.add(2.0);
+    if (maxZoom >= 5.0) stops.add(5.0);
+    if (maxZoom >= 10.0) stops.add(10.0);
+    if (maxZoom >= 20.0) {
+      stops.add(maxZoom.roundToDouble());
+    } else if (maxZoom > stops.last + 0.5) {
+      stops.add(double.parse(maxZoom.toStringAsFixed(1)));
+    }
+    return stops;
+  }
+
   Future<void> _setZoomLevel(double zoom) async {
     HapticFeedback.selectionClick();
-    final clamped = zoom.clamp(1.0, 50.0);
+    final clamped = zoom.clamp(1.0, _maxHardwareZoom());
     _zoomNotifier.value = clamped;
     await widget.cameraClient.setZoom(clamped);
     if (!mounted) return;
@@ -335,9 +452,10 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
   }
 
   void _onArcZoomChanged(double zoom) {
-    _zoom = zoom;
-    _zoomNotifier.value = zoom;
-    widget.cameraClient.setZoom(zoom);
+    final clamped = zoom.clamp(1.0, _maxHardwareZoom());
+    _zoom = clamped;
+    _zoomNotifier.value = clamped;
+    widget.cameraClient.setZoom(clamped);
   }
 
   Future<void> _syncAssists() async {
@@ -371,6 +489,22 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
     HapticFeedback.selectionClick();
     setState(() => _showHistogram = !_showHistogram);
     await _syncAssists();
+  }
+
+  Future<void> _cycleBeautyLevel() async {
+    HapticFeedback.selectionClick();
+    final next = _beautyLevel == 0.0
+        ? 0.35
+        : (_beautyLevel < 0.6
+            ? 0.65
+            : (_beautyLevel < 0.9 ? 1.0 : 0.0));
+    setState(() => _beautyLevel = next);
+    await widget.cameraClient.setBeautyLevel(next);
+    _showToast(
+      next == 0.0
+          ? 'Beauty OFF'
+          : 'Beauty ${(next * 100).round()}% (Skin-Aware GPU)',
+    );
   }
 
   Future<void> _toggleStabilization() async {
@@ -418,7 +552,9 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
     };
     setState(() {
       _mode = next;
-      _showProWheel = next == _CaptureMode.pro;
+      _showProWheel = next == _CaptureMode.pro ||
+          ((next == _CaptureMode.video || next == _CaptureMode.slowMo) &&
+              _proVideoEnabled);
     });
 
     await widget.cameraClient.setPortraitBokeh(next == _CaptureMode.portrait);
@@ -496,39 +632,34 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
 
   Future<void> _capturePhoto() async {
     final useRaw = _captureRaw && (_selectedCamera?.supportsRaw ?? false);
+    final useNightBurst = _mode == _CaptureMode.night && !useRaw;
+    final useHdrBurst = _hdrEnabled && !useRaw && !useNightBurst &&
+        (_mode == _CaptureMode.photo || _mode == _CaptureMode.pro);
     try {
-      final photo = await widget.cameraClient.capturePhoto(
-        captureRaw: useRaw,
-      );
-      if (!mounted) return;
-      if (_mode == _CaptureMode.night && !useRaw) {
-        unawaited(
-          widget.cameraClient.processPhoto(
-            originalPath: photo.originalPath,
-            recipe: const ImageEditRecipe(
-              shadows: 0.25,
-              denoiseStrength: 0.45,
-              sharpenAmount: 0.15,
-            ),
-          ).catchError(
-            (_) => ProcessedPhotoResult(
-              originalPath: photo.originalPath,
-              processedPath: photo.originalPath,
-              sidecarPath: '',
-              width: photo.width,
-              height: photo.height,
-            ),
-          ),
-        );
+      final CapturedPhoto photo;
+      if (useNightBurst) {
+        photo = await widget.cameraClient.captureBurst(mode: 'night', count: 3);
+      } else if (useHdrBurst) {
+        photo = await widget.cameraClient.captureBurst(mode: 'hdr', count: 3);
+      } else {
+        photo = await widget.cameraClient.capturePhoto(captureRaw: useRaw);
       }
+      if (!mounted) return;
+      final label = useNightBurst
+          ? 'NIGHT'
+          : (useHdrBurst
+              ? 'HDR'
+              : (photo.rawPath != null
+                  ? 'RAW+JPG'
+                  : (useRaw ? 'RAW DNG' : 'PHOTO')));
       final item = SessionMediaItem(
         path: photo.originalPath,
-        title:
-            '${useRaw ? 'RAW DNG' : 'PHOTO'} (${photo.width}x${photo.height})',
+        originalPath: photo.rawPath ?? photo.originalPath,
+        title: '$label (${photo.width}x${photo.height})',
         isVideo: false,
       );
       setState(() => _sessionMedia.insert(0, item));
-      if (!useRaw) {
+      if (!photo.originalPath.endsWith('.dng')) {
         unawaited(
           widget.cameraClient
               .saveToGallery(path: photo.originalPath, isVideo: false)
@@ -583,9 +714,11 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
           path: video.path,
           title: 'VIDEO (${video.durationMs} ms)',
           isVideo: true,
+          thumbnailPath: video.thumbnailPath,
         );
         setState(() {
           _isRecording = false;
+          _isRecordingPaused = false;
           _recordingSeconds = 0;
           _sessionMedia.insert(0, item);
         });
@@ -599,7 +732,14 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
         _showToast('Video saved to Gallery (${video.durationMs} ms)');
       } else {
         final useSlowMo = _mode == _CaptureMode.slowMo;
+        final supports4k = _selectedCamera?.supportedVideoSizes
+                .any((s) => s[0] >= 3840) ??
+            false;
+        final use4k = !useSlowMo && _videoIs4k && supports4k;
+        final supportsHevc = _selectedCamera?.supportsHevc ?? false;
         final config = VideoRecordingConfig(
+          width: use4k ? 3840 : 1920,
+          height: use4k ? 2160 : 1080,
           fps: useSlowMo
               ? 60
               : (_thermal.isThrottlingRecommended ? 24 : _selectedVideoFps),
@@ -608,15 +748,18 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
               : (_thermal.isThrottlingRecommended
                   ? 8000000
                   : _selectedVideoBitrate),
+          muted: _videoMuted,
+          useHevc: _videoUseHevc && supportsHevc,
         );
         await widget.cameraClient.startRecording(config: config);
         if (!mounted) return;
         setState(() {
           _isRecording = true;
+          _isRecordingPaused = false;
           _recordingSeconds = 0;
         });
         _recordingTicker = Timer.periodic(const Duration(seconds: 1), (_) {
-          if (!mounted) return;
+          if (!mounted || _isRecordingPaused) return;
           setState(() => _recordingSeconds += 1);
         });
       }
@@ -625,10 +768,192 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
       if (!mounted) return;
       setState(() {
         _isRecording = false;
+        _isRecordingPaused = false;
         _recordingSeconds = 0;
       });
       _showToast('Recording error: ${e.message}');
     }
+  }
+
+  Future<void> _togglePauseRecording() async {
+    if (!_isRecording) return;
+    HapticFeedback.selectionClick();
+    final next = !_isRecordingPaused;
+    if (next) {
+      await widget.cameraClient.pauseRecording();
+    } else {
+      await widget.cameraClient.resumeRecording();
+    }
+    if (!mounted) return;
+    setState(() => _isRecordingPaused = next);
+  }
+
+  void _toggleVideoResolution(CameraCapability? cam) {
+    if (_isRecording || _mode == _CaptureMode.slowMo) return;
+    final supports4k =
+        cam?.supportedVideoSizes.any((s) => s[0] >= 3840) ?? false;
+    if (!supports4k) {
+      _showToast('4K UHD not supported by this sensor');
+      return;
+    }
+    HapticFeedback.selectionClick();
+    setState(() => _videoIs4k = !_videoIs4k);
+    _showToast(_videoIs4k ? 'Resolution: 4K UHD' : 'Resolution: 1080p FHD');
+  }
+
+  void _toggleVideoCodec(CameraCapability? cam) {
+    if (_isRecording) return;
+    if (!(cam?.supportsHevc ?? false)) {
+      _showToast('HEVC hardware encoder unavailable');
+      return;
+    }
+    HapticFeedback.selectionClick();
+    setState(() => _videoUseHevc = !_videoUseHevc);
+    _showToast(_videoUseHevc ? 'Codec: HEVC (H.265)' : 'Codec: H.264 (AVC)');
+  }
+
+  void _cycleVideoFps(CameraCapability? cam) {
+    if (_isRecording || _mode == _CaptureMode.slowMo) return;
+    HapticFeedback.selectionClick();
+    final supports60 = cam?.targetFpsRanges.any((r) => r[1] >= 60) ?? false;
+    final options = supports60 ? const [24, 30, 60] : const [24, 30];
+    final idx = options.indexOf(_selectedVideoFps);
+    final next = options[(idx + 1) % options.length];
+    setState(() => _selectedVideoFps = next);
+    _showToast('Video: $next FPS');
+  }
+
+  void _cycleVideoBitrate() {
+    if (_isRecording) return;
+    HapticFeedback.selectionClick();
+    const options = [16000000, 28000000, 50000000];
+    final idx = options.indexOf(_selectedVideoBitrate);
+    final next = options[(idx + 1) % options.length];
+    setState(() => _selectedVideoBitrate = next);
+    final label = switch (next) {
+      50000000 => '50 Mbps Pro',
+      28000000 => '28 Mbps High',
+      _ => '16 Mbps Standard',
+    };
+    _showToast('Bitrate: $label');
+  }
+
+  Future<void> _toggleVideoMute() async {
+    HapticFeedback.selectionClick();
+    final next = !_videoMuted;
+    setState(() => _videoMuted = next);
+    if (_isRecording) {
+      await widget.cameraClient.setRecordingMuted(next);
+    }
+    _showToast(next ? 'Mic muted' : 'Mic active');
+  }
+
+  void _toggleProVideo() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _proVideoEnabled = !_proVideoEnabled;
+      _showProWheel = _proVideoEnabled;
+    });
+  }
+
+  Widget _buildProVideoHud(CameraCapability? cam) {
+    final activeFps = _mode == _CaptureMode.slowMo ? 60 : _selectedVideoFps;
+    final bitrateMbps = _selectedVideoBitrate ~/ 1000000;
+    final supports4k =
+        cam?.supportedVideoSizes.any((s) => s[0] >= 3840) ?? false;
+    final resLabel = (_videoIs4k && supports4k && _mode != _CaptureMode.slowMo)
+        ? '4K'
+        : '1080P';
+    final codecLabel = (_videoUseHevc && (cam?.supportsHevc ?? false))
+        ? 'HEVC'
+        : 'H.264';
+    return Center(
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.62),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.14),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_isRecording) ...[
+                LumoraVideoHudPill(
+                  icon: _isRecordingPaused
+                      ? Icons.play_arrow_rounded
+                      : Icons.pause_rounded,
+                  label: _isRecordingPaused ? 'RESUME' : 'PAUSE',
+                  active: _isRecordingPaused,
+                  onTap: _togglePauseRecording,
+                ),
+                const SizedBox(width: 6),
+              ],
+              LumoraVideoHudPill(
+                icon: Icons.aspect_ratio_rounded,
+                label: resLabel,
+                active: resLabel == '4K',
+                locked: _isRecording || !supports4k || _mode == _CaptureMode.slowMo,
+                onTap: () => _toggleVideoResolution(cam),
+              ),
+              const SizedBox(width: 6),
+              LumoraVideoHudPill(
+                icon: Icons.speed_rounded,
+                label: '${activeFps}FPS',
+                active: activeFps != 30,
+                locked: _isRecording || _mode == _CaptureMode.slowMo,
+                onTap: () => _cycleVideoFps(cam),
+              ),
+              const SizedBox(width: 6),
+              LumoraVideoHudPill(
+                icon: Icons.high_quality_rounded,
+                label: '${bitrateMbps}M',
+                active: bitrateMbps > 16,
+                locked: _isRecording,
+                onTap: _cycleVideoBitrate,
+              ),
+              const SizedBox(width: 6),
+              LumoraVideoHudPill(
+                icon: Icons.movie_creation_outlined,
+                label: codecLabel,
+                active: codecLabel == 'HEVC',
+                locked: _isRecording || !(cam?.supportsHevc ?? false),
+                onTap: () => _toggleVideoCodec(cam),
+              ),
+              const SizedBox(width: 6),
+              LumoraVideoHudPill(
+                icon: _videoMuted
+                    ? Icons.mic_off_rounded
+                    : Icons.mic_rounded,
+                label: _videoMuted ? 'MUTE' : 'MIC',
+                active: !_videoMuted,
+                danger: _videoMuted,
+                onTap: _toggleVideoMute,
+              ),
+              const SizedBox(width: 6),
+              LumoraVideoHudPill(
+                icon: Icons.video_stable_rounded,
+                label: 'STAB',
+                active: _stabilization,
+                onTap: _toggleStabilization,
+              ),
+              const SizedBox(width: 6),
+              LumoraVideoHudPill(
+                icon: Icons.tune_rounded,
+                label: 'PRO',
+                active: _proVideoEnabled && _showProWheel,
+                onTap: _toggleProVideo,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _saveMediaToGallery(SessionMediaItem item) async {
@@ -744,16 +1069,38 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
 
   @override
   Widget build(BuildContext context) {
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 300),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      child: _buildStageRoot(context),
+    );
+  }
+
+  Widget _buildStageRoot(BuildContext context) {
     if (_stage == _AppStage.onboarding) {
-      return Scaffold(
-        backgroundColor: LumoraColors.obsidian,
-        body: LumoraSplashView(onEnterCamera: _completeOnboarding),
+      return PopScope(
+        key: const ValueKey('stage_onboarding'),
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _confirmExitApp();
+        },
+        child: Scaffold(
+          backgroundColor: LumoraColors.obsidian,
+          body: LumoraSplashView(onEnterCamera: _completeOnboarding),
+        ),
       );
     }
     if (_stage == _AppStage.home) {
       final photoCount = _sessionMedia.where((m) => !m.isVideo).length;
       final videoCount = _sessionMedia.where((m) => m.isVideo).length;
-      return LumoraHomeDashboard(
+      return PopScope(
+        key: const ValueKey('stage_home'),
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _confirmExitApp();
+        },
+        child: LumoraHomeDashboard(
         isPro: _entitlements.currentTier == LumoraTier.proStudio,
         storageTotalBytes: _appPrefs.storageTotalBytes,
         storageUsedBytes: _appPrefs.storageUsedBytes,
@@ -774,6 +1121,16 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
               items: _sessionMedia,
               onSaveToGallery: _saveMediaToGallery,
               onEnhanceWithRecipe: _enhanceWithRecipe,
+              onPlayVideo: (item) => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => LumoraVideoPlayerScreen(
+                    cameraClient: widget.cameraClient,
+                    videoPath: item.path,
+                    title: item.title,
+                    onSaveToGallery: () => _saveMediaToGallery(item),
+                  ),
+                ),
+              ),
             ),
           ),
         ),
@@ -816,10 +1173,12 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
             ),
           ),
         ),
+      ),
       );
     }
 
     return PopScope(
+      key: const ValueKey('stage_camera'),
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) {
@@ -945,9 +1304,10 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
           const Text(
             'LUMORA',
             style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 1.8,
+              fontFamily: 'Montserrat',
+              fontSize: 13.5,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 2.0,
               color: LumoraColors.textPrimary,
             ),
           ),
@@ -1037,7 +1397,13 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                             ? null
                             : () {
                                 HapticFeedback.selectionClick();
-                                setState(() => _showProWheel = !_showProWheel);
+                                setState(() {
+                                  _showProWheel = !_showProWheel;
+                                  if (_mode == _CaptureMode.video ||
+                                      _mode == _CaptureMode.slowMo) {
+                                    _proVideoEnabled = _showProWheel;
+                                  }
+                                });
                               },
                         icon: Icon(
                           Icons.tune_rounded,
@@ -1231,22 +1597,22 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                           if (_frameGuideIndex != 0)
                             IgnorePointer(
                               child: CustomPaint(
-                                painter: _FrameGuidePainter(
+                                painter: LumoraFrameGuidePainter(
                                   guideIndex: _frameGuideIndex,
                                 ),
                               ),
                             ),
                           if (_showGrid)
-                            IgnorePointer(
+                            const IgnorePointer(
                               child: CustomPaint(
-                                painter: _RuleOfThirdsPainter(),
+                                painter: LumoraRuleOfThirdsPainter(),
                               ),
                             ),
                           if (_showLevel)
                             IgnorePointer(
                               child: RepaintBoundary(
                                 child: CustomPaint(
-                                  painter: _HorizonLevelPainter(
+                                  painter: LumoraHorizonLevelPainter(
                                     rollListenable: _rollNotifier,
                                   ),
                                 ),
@@ -1288,49 +1654,71 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                _AssistPill(
+                                LumoraAssistPill(
                                   label: 'PEAK',
                                   active: _focusPeaking,
                                   onTap: _toggleFocusPeaking,
                                 ),
                                 const SizedBox(width: 4),
-                                _AssistPill(
+                                LumoraAssistPill(
                                   label: 'ZEBRA',
                                   active: _zebras,
                                   onTap: _toggleZebras,
                                 ),
                                 const SizedBox(width: 4),
-                                _AssistPill(
+                                LumoraAssistPill(
                                   label: 'FALSE',
                                   active: _falseColor,
                                   onTap: _toggleFalseColor,
                                 ),
                                 const SizedBox(width: 4),
-                                _AssistPill(
+                                LumoraAssistPill(
                                   label: 'HIST',
                                   active: _showHistogram,
                                   onTap: _toggleHistogram,
                                 ),
                                 const SizedBox(width: 4),
-                                _AssistPill(
+                                LumoraAssistPill(
                                   label: 'LEVEL',
                                   active: _showLevel,
                                   onTap: _toggleLevel,
                                 ),
                                 const SizedBox(width: 4),
-                                _AssistPill(
+                                LumoraAssistPill(
                                   label: 'AE-L',
                                   active: _aeLocked,
                                   onTap: _toggleAeLock,
                                 ),
                                 const SizedBox(width: 4),
-                                _AssistPill(
+                                LumoraAssistPill(
+                                  label: _beautyLevel > 0
+                                      ? 'BEAUTY ${(_beautyLevel * 100).round()}%'
+                                      : 'BEAUTY',
+                                  active: _beautyLevel > 0,
+                                  onTap: _cycleBeautyLevel,
+                                ),
+                                const SizedBox(width: 4),
+                                LumoraAssistPill(
+                                  label: 'HDR',
+                                  active: _hdrEnabled,
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    setState(() => _hdrEnabled = !_hdrEnabled);
+                                    _showToast(
+                                      _hdrEnabled
+                                          ? 'HDR 3-Frame Bracketing ON'
+                                          : 'HDR OFF',
+                                    );
+                                  },
+                                ),
+                                const SizedBox(width: 4),
+                                LumoraAssistPill(
                                   label: 'STAB',
                                   active: _stabilization,
                                   onTap: _toggleStabilization,
                                 ),
                                 const SizedBox(width: 4),
-                                _AssistPill(
+                                LumoraAssistPill(
                                   label: switch (_frameGuideIndex) {
                                     1 => '16:9',
                                     2 => '2.39:1',
@@ -1364,7 +1752,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                                 ),
                               ),
                               child: CustomPaint(
-                                painter: _LiveHistogramPainter(
+                                painter: LumoraLiveHistogramPainter(
                                   binsListenable: _histogramNotifier,
                                 ),
                               ),
@@ -1405,9 +1793,24 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                                 fontFeatures: [FontFeature.tabularFigures()],
                               ),
                             ),
-                            const SizedBox(width: 10),
+                            const SizedBox(width: 8),
+                            Text(
+                              _videoMuted
+                                  ? 'MUTED'
+                                  : (_isRecordingPaused
+                                      ? 'PAUSED'
+                                      : '${_mode == _CaptureMode.slowMo ? 60 : _selectedVideoFps}fps · ${_selectedVideoBitrate ~/ 1000000}M'),
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                                color: _videoMuted
+                                    ? LumoraColors.crimson
+                                    : LumoraColors.gold,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
                             RepaintBoundary(
-                              child: _AudioVuMeter(
+                              child: LumoraAudioVuMeter(
                                 levelListenable: _audioLevelNotifier,
                               ),
                             ),
@@ -1480,12 +1883,18 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      if (_mode == _CaptureMode.video ||
+                          _mode == _CaptureMode.slowMo)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: _buildProVideoHud(cam),
+                        ),
                       if (_showZoomArc)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 6),
                           child: LumoraZoomArcWheel(
                             zoom: _zoom,
-                            maxZoom: 50.0,
+                            maxZoom: _maxHardwareZoom(),
                             onZoomChanged: _onArcZoomChanged,
                           ),
                         ),
@@ -1503,7 +1912,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                           child: ValueListenableBuilder<double>(
                             valueListenable: _zoomNotifier,
                             builder: (context, activeZoom, _) {
-                              const stops = [1.0, 2.0, 5.0, 10.0, 50.0];
+                              final stops = _buildZoomStops(_maxHardwareZoom());
                               return Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
@@ -1584,10 +1993,12 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
   Widget _buildBottomControlDeck() {
     final cam = _selectedCamera;
     final lastItem = _sessionMedia.isNotEmpty ? _sessionMedia.first : null;
-    final lastThumbFile = (lastItem != null &&
-            !lastItem.isVideo &&
-            !lastItem.path.endsWith('.dng'))
-        ? File(lastItem.path)
+    final lastThumbPath = lastItem == null
+        ? null
+        : (lastItem.isVideo ? lastItem.thumbnailPath : lastItem.path);
+    final lastThumbFile = (lastThumbPath != null &&
+            !lastThumbPath.endsWith('.dng'))
+        ? File(lastThumbPath)
         : null;
 
     return Container(
@@ -1596,21 +2007,26 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (_showProWheel && cam != null)
-            LumoraProWheel(
-              camera: cam,
-              previewActive: _preview != null,
-              ev: _evValue,
-              iso: _isoValue ?? (cam.isoRange?[0].toDouble() ?? 100),
-              shutterNs: _shutterNs,
-              wbKelvin: _wbKelvin,
-              focusDiopters: _focusValue,
-              onChanged: _onProWheelChanged,
-              onResetAuto: () {
-                HapticFeedback.selectionClick();
-                widget.cameraClient.setManualControls(resetAll: true);
-              },
-            ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+            child: (_showProWheel && cam != null)
+                ? LumoraProWheel(
+                    camera: cam,
+                    previewActive: _preview != null,
+                    ev: _evValue,
+                    iso: _isoValue ?? (cam.isoRange?[0].toDouble() ?? 100),
+                    shutterNs: _shutterNs,
+                    wbKelvin: _wbKelvin,
+                    focusDiopters: _focusValue,
+                    onChanged: _onProWheelChanged,
+                    onResetAuto: () {
+                      HapticFeedback.selectionClick();
+                      widget.cameraClient.setManualControls(resetAll: true);
+                    },
+                  )
+                : const SizedBox(width: double.infinity),
+          ),
           if (_entitlements.isFeatureEnabled(LumoraFeature.cubeLut3d))
             Row(
               children: [
@@ -1687,7 +2103,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              _ModeTab(
+              LumoraModeTab(
                 label: 'Photo',
                 selected: _mode == _CaptureMode.photo,
                 onTap: _isRecording
@@ -1697,7 +2113,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                         _applyCaptureMode(LumoraCameraMode.photo);
                       },
               ),
-              _ModeTab(
+              LumoraModeTab(
                 label: 'Video',
                 selected: _mode == _CaptureMode.video,
                 onTap: _isRecording
@@ -1707,7 +2123,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                         _applyCaptureMode(LumoraCameraMode.video);
                       },
               ),
-              _ModeTab(
+              LumoraModeTab(
                 label: 'Pro',
                 selected: _mode == _CaptureMode.pro,
                 onTap: _isRecording
@@ -1717,7 +2133,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                         _applyCaptureMode(LumoraCameraMode.pro);
                       },
               ),
-              _ModeTab(
+              LumoraModeTab(
                 label: switch (_mode) {
                   _CaptureMode.portrait => 'Portrait',
                   _CaptureMode.night => 'Night',
@@ -1763,6 +2179,16 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                   items: _sessionMedia,
                   onSaveToGallery: _saveMediaToGallery,
                   onEnhanceWithRecipe: _enhanceWithRecipe,
+                  onPlayVideo: (item) => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => LumoraVideoPlayerScreen(
+                        cameraClient: widget.cameraClient,
+                        videoPath: item.path,
+                        title: item.title,
+                        onSaveToGallery: () => _saveMediaToGallery(item),
+                      ),
+                    ),
+                  ),
                 ),
                 child: Container(
                   width: 48,
@@ -1818,275 +2244,3 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
   }
 }
 
-class _ModeTab extends StatelessWidget {
-  const _ModeTab({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                color: selected ? LumoraColors.gold : LumoraColors.textSecondary,
-              ),
-            ),
-            const SizedBox(height: 4),
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 160),
-              width: selected ? 18 : 0,
-              height: 2,
-              decoration: BoxDecoration(
-                color: LumoraColors.gold,
-                borderRadius: BorderRadius.circular(1),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _RuleOfThirdsPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.25)
-      ..strokeWidth = 0.8;
-
-    for (var i = 1; i <= 2; i++) {
-      final x = size.width * i / 3;
-      final y = size.height * i / 3;
-      canvas.drawLine(Offset(x, 0), Offset(x, size.height), paint);
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
-}
-
-class _AssistPill extends StatelessWidget {
-  const _AssistPill({
-    required this.label,
-    required this.active,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool active;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 140),
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-        decoration: BoxDecoration(
-          color: active
-              ? LumoraColors.gold
-              : Colors.white.withValues(alpha: 0.06),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 10,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.6,
-            color: active ? LumoraColors.obsidian : LumoraColors.textPrimary,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _FrameGuidePainter extends CustomPainter {
-  _FrameGuidePainter({required this.guideIndex});
-
-  final int guideIndex;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final targetAspect = switch (guideIndex) {
-      1 => 9.0 / 16.0,
-      2 => 1.0 / 2.39,
-      3 => 3.0 / 4.0,
-      _ => size.width / size.height,
-    };
-
-    double guideW = size.width;
-    double guideH = guideW / targetAspect;
-    if (guideH > size.height) {
-      guideH = size.height;
-      guideW = guideH * targetAspect;
-    }
-
-    final left = (size.width - guideW) / 2;
-    final top = (size.height - guideH) / 2;
-    final guideRect = Rect.fromLTWH(left, top, guideW, guideH);
-
-    final outerPath = Path()
-      ..addRect(Offset.zero & size)
-      ..addRect(guideRect)
-      ..fillType = PathFillType.evenOdd;
-
-    canvas.drawPath(
-      outerPath,
-      Paint()..color = Colors.black.withValues(alpha: 0.52),
-    );
-    canvas.drawRect(
-      guideRect,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.0
-        ..color = LumoraColors.gold.withValues(alpha: 0.72),
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _FrameGuidePainter oldDelegate) =>
-      oldDelegate.guideIndex != guideIndex;
-}
-
-class _HorizonLevelPainter extends CustomPainter {
-  _HorizonLevelPainter({required this.rollListenable})
-      : super(repaint: rollListenable);
-
-  final ValueNotifier<double> rollListenable;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height / 2);
-    final deg = rollListenable.value;
-    final isLevel = deg.abs() < 1.2;
-    final color = isLevel
-        ? LumoraColors.gold
-        : Colors.white.withValues(alpha: 0.75);
-
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = isLevel ? 2.0 : 1.4
-      ..strokeCap = StrokeCap.round;
-
-    // Fixed reference ticks left & right
-    canvas.drawLine(
-      Offset(center.dx - 52, center.dy),
-      Offset(center.dx - 38, center.dy),
-      paint,
-    );
-    canvas.drawLine(
-      Offset(center.dx + 38, center.dy),
-      Offset(center.dx + 52, center.dy),
-      paint,
-    );
-
-    // Rotating horizon bar
-    canvas.save();
-    canvas.translate(center.dx, center.dy);
-    canvas.rotate(-deg * math.pi / 180.0);
-    canvas.drawLine(const Offset(-32, 0), const Offset(-8, 0), paint);
-    canvas.drawLine(const Offset(8, 0), const Offset(32, 0), paint);
-    canvas.drawCircle(Offset.zero, 2.2, Paint()..color = color);
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(covariant _HorizonLevelPainter oldDelegate) => false;
-}
-
-class _LiveHistogramPainter extends CustomPainter {
-  _LiveHistogramPainter({required this.binsListenable})
-      : super(repaint: binsListenable);
-
-  final ValueNotifier<List<double>> binsListenable;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final bins = binsListenable.value;
-    if (bins.isEmpty) {
-      final linePaint = Paint()
-        ..color = LumoraColors.gold.withValues(alpha: 0.35)
-        ..strokeWidth = 1.0;
-      canvas.drawLine(
-        Offset(0, size.height - 2),
-        Offset(size.width, size.height - 2),
-        linePaint,
-      );
-      return;
-    }
-
-    final barW = size.width / bins.length;
-    final fillPaint = Paint()
-      ..color = LumoraColors.gold.withValues(alpha: 0.78);
-    for (var i = 0; i < bins.length; i++) {
-      final h = (bins[i].clamp(0.0, 1.0) * size.height).clamp(1.5, size.height);
-      canvas.drawRect(
-        Rect.fromLTWH(
-          i * barW,
-          size.height - h,
-          (barW - 0.6).clamp(1.0, barW),
-          h,
-        ),
-        fillPaint,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _LiveHistogramPainter oldDelegate) => false;
-}
-
-class _AudioVuMeter extends StatelessWidget {
-  const _AudioVuMeter({required this.levelListenable});
-
-  final ValueNotifier<double> levelListenable;
-
-  @override
-  Widget build(BuildContext context) {
-    return ValueListenableBuilder<double>(
-      valueListenable: levelListenable,
-      builder: (context, level, _) {
-        const bars = 8;
-        final activeBars = (level * bars).round().clamp(0, bars);
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: List.generate(bars, (i) {
-            final on = i < activeBars;
-            final color = i >= 6
-                ? LumoraColors.crimson
-                : (i >= 4 ? LumoraColors.gold : LumoraColors.emerald);
-            return Container(
-              width: 3,
-              height: 8,
-              margin: const EdgeInsets.only(right: 2),
-              decoration: BoxDecoration(
-                color: on ? color : Colors.white.withValues(alpha: 0.18),
-                borderRadius: BorderRadius.circular(1.5),
-              ),
-            );
-          }),
-        );
-      },
-    );
-  }
-}

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -13,14 +14,38 @@ class SessionMediaItem {
     required this.title,
     required this.isVideo,
     this.originalPath,
+    this.thumbnailPath,
     this.histogram = const [],
+    this.isFavorite = false,
   });
 
   final String path;
   final String title;
   final bool isVideo;
   final String? originalPath;
+  final String? thumbnailPath;
   final List<double> histogram;
+  final bool isFavorite;
+
+  SessionMediaItem copyWith({
+    String? path,
+    String? title,
+    bool? isVideo,
+    String? originalPath,
+    String? thumbnailPath,
+    List<double>? histogram,
+    bool? isFavorite,
+  }) {
+    return SessionMediaItem(
+      path: path ?? this.path,
+      title: title ?? this.title,
+      isVideo: isVideo ?? this.isVideo,
+      originalPath: originalPath ?? this.originalPath,
+      thumbnailPath: thumbnailPath ?? this.thumbnailPath,
+      histogram: histogram ?? this.histogram,
+      isFavorite: isFavorite ?? this.isFavorite,
+    );
+  }
 }
 
 typedef EnhancePhotoCallback = Future<SessionMediaItem?> Function(
@@ -35,11 +60,13 @@ class LumoraGalleryScreen extends StatefulWidget {
     required this.items,
     required this.onSaveToGallery,
     this.onEnhanceWithRecipe,
+    this.onPlayVideo,
   });
 
   final List<SessionMediaItem> items;
   final Future<void> Function(SessionMediaItem) onSaveToGallery;
   final EnhancePhotoCallback? onEnhanceWithRecipe;
+  final ValueChanged<SessionMediaItem>? onPlayVideo;
 
   @override
   State<LumoraGalleryScreen> createState() => _LumoraGalleryScreenState();
@@ -53,6 +80,7 @@ class _LumoraGalleryScreenState extends State<LumoraGalleryScreen> {
     final filtered = widget.items.where((item) {
       if (_filter == 'photos') return !item.isVideo;
       if (_filter == 'videos') return item.isVideo;
+      if (_filter == 'favorites') return item.isFavorite;
       return true;
     }).toList();
 
@@ -66,23 +94,10 @@ class _LumoraGalleryScreenState extends State<LumoraGalleryScreen> {
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-            child: Row(
-              children: [
-                for (final entry in const [
-                  ('all', 'All'),
-                  ('photos', 'Photos'),
-                  ('videos', 'Videos'),
-                ])
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      label: Text(entry.$2),
-                      selected: _filter == entry.$1,
-                      onSelected: (_) => setState(() => _filter = entry.$1),
-                    ),
-                  ),
-              ],
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: _AnimatedMediaFilterBar(
+              selected: _filter,
+              onChanged: (v) => setState(() => _filter = v),
             ),
           ),
           const Divider(height: 1, color: LumoraColors.hairline),
@@ -105,10 +120,9 @@ class _LumoraGalleryScreenState extends State<LumoraGalleryScreen> {
                     itemCount: filtered.length,
                     itemBuilder: (ctx, index) {
                       final item = filtered[index];
-                      final file = File(item.path);
                       return InkWell(
                         onTap: item.isVideo
-                            ? () => widget.onSaveToGallery(item)
+                            ? () => widget.onPlayVideo?.call(item)
                             : () {
                                 Navigator.of(context).push(
                                   MaterialPageRoute<void>(
@@ -123,20 +137,7 @@ class _LumoraGalleryScreenState extends State<LumoraGalleryScreen> {
                                   ),
                                 );
                               },
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(10),
-                          child: (!item.isVideo && file.existsSync())
-                              ? Image.file(file, fit: BoxFit.cover)
-                              : Container(
-                                  color: LumoraColors.surfaceElevated,
-                                  child: Icon(
-                                    item.isVideo
-                                        ? Icons.videocam_rounded
-                                        : Icons.photo_rounded,
-                                    color: LumoraColors.gold,
-                                  ),
-                                ),
-                        ),
+                        child: _MediaGridTile(item: item),
                       );
                     },
                   ),
@@ -152,6 +153,7 @@ void showLumoraMediaSheet(
   required List<SessionMediaItem> items,
   required Future<void> Function(SessionMediaItem) onSaveToGallery,
   EnhancePhotoCallback? onEnhanceWithRecipe,
+  ValueChanged<SessionMediaItem>? onPlayVideo,
 }) {
   var filter = 'all'; // all | photos | videos
   var isGrid = false;
@@ -225,166 +227,42 @@ void showLumoraMediaSheet(
               Padding(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 16,
-                  vertical: 4,
+                  vertical: 8,
                 ),
-                child: Row(
-                  children: [
-                    for (final entry in const [
-                      ('all', 'All'),
-                      ('photos', 'Photos'),
-                      ('videos', 'Videos'),
-                    ])
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: ChoiceChip(
-                          label: Text(entry.$2),
-                          selected: filter == entry.$1,
-                          onSelected: (_) =>
-                              setSheetState(() => filter = entry.$1),
-                        ),
-                      ),
-                  ],
+                child: _AnimatedMediaFilterBar(
+                  selected: filter,
+                  onChanged: (v) => setSheetState(() => filter = v),
                 ),
               ),
               const Divider(height: 1, color: LumoraColors.hairline),
               Expanded(
-                child: filtered.isEmpty
-                    ? const Center(
-                        child: Text(
-                          'No captures yet in this category.',
-                          style: TextStyle(color: LumoraColors.textSecondary),
-                        ),
-                      )
-                    : isGrid
-                        ? GridView.builder(
-                            controller: scrollController,
-                            padding: const EdgeInsets.all(16),
-                            gridDelegate:
-                                const SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: 3,
-                              mainAxisSpacing: 8,
-                              crossAxisSpacing: 8,
-                            ),
-                            itemCount: filtered.length,
-                            itemBuilder: (ctx, index) {
-                              final item = filtered[index];
-                              final file = File(item.path);
-                              return InkWell(
-                                onTap: item.isVideo
-                                    ? null
-                                    : () {
-                                        Navigator.of(ctx).pop();
-                                        Navigator.of(context).push(
-                                          MaterialPageRoute<void>(
-                                            builder: (_) =>
-                                                _DarkroomGalleryEditorPage(
-                                              initialItem: item,
-                                              indexLabel:
-                                                  '${index + 1}/${filtered.length}',
-                                              onSaveToGallery: onSaveToGallery,
-                                              onEnhanceWithRecipe:
-                                                  onEnhanceWithRecipe,
-                                            ),
-                                          ),
-                                        );
-                                      },
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(10),
-                                  child: (!item.isVideo && file.existsSync())
-                                      ? Image.file(file, fit: BoxFit.cover)
-                                      : Container(
-                                          color: LumoraColors.surfaceElevated,
-                                          child: Icon(
-                                            item.isVideo
-                                                ? Icons.videocam_rounded
-                                                : Icons.photo_rounded,
-                                            color: LumoraColors.gold,
-                                          ),
-                                        ),
-                                ),
-                              );
-                            },
-                          )
-                        : ListView.separated(
-                            controller: scrollController,
-                            padding: const EdgeInsets.all(16),
-                            itemCount: filtered.length,
-                            separatorBuilder: (_, _) =>
-                                const SizedBox(height: 10),
-                            itemBuilder: (ctx, index) {
-                              final item = filtered[index];
-                              final isFav = favorites.contains(item.path);
-                              return Material(
-                                color: LumoraColors.surfaceElevated,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(14),
-                                  side: const BorderSide(
-                                    color: LumoraColors.hairline,
-                                  ),
-                                ),
-                                clipBehavior: Clip.antiAlias,
-                                child: ListTile(
-                                  leading: CircleAvatar(
-                                    backgroundColor: LumoraColors.goldSoft,
-                                    foregroundColor: LumoraColors.gold,
-                                    child: Icon(
-                                      item.isVideo
-                                          ? Icons.videocam_rounded
-                                          : item.originalPath != null
-                                              ? Icons.auto_fix_high_rounded
-                                              : Icons.photo_rounded,
-                                    ),
-                                  ),
-                                  title: Text(
-                                    item.title,
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
-                                  subtitle: Text(
-                                    item.path,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontSize: 12,
-                                      color: LumoraColors.textSecondary,
-                                    ),
-                                  ),
-                                  trailing: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      IconButton(
-                                        icon: Icon(
-                                          isFav
-                                              ? Icons.favorite
-                                              : Icons.favorite_border,
-                                          color: isFav
-                                              ? LumoraColors.crimson
-                                              : LumoraColors.textSecondary,
-                                          size: 20,
-                                        ),
-                                        onPressed: () {
-                                          setSheetState(() {
-                                            if (isFav) {
-                                              favorites.remove(item.path);
-                                            } else {
-                                              favorites.add(item.path);
-                                            }
-                                          });
-                                        },
-                                      ),
-                                      IconButton(
-                                        icon: const Icon(
-                                          Icons.download_rounded,
-                                          size: 20,
-                                        ),
-                                        tooltip: 'Save to Gallery',
-                                        onPressed: () => onSaveToGallery(item),
-                                      ),
-                                    ],
-                                  ),
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 220),
+                  child: filtered.isEmpty
+                      ? const Center(
+                          key: ValueKey('empty'),
+                          child: Text(
+                            'No captures yet in this category.',
+                            style: TextStyle(color: LumoraColors.textSecondary),
+                          ),
+                        )
+                      : isGrid
+                          ? GridView.builder(
+                              key: const ValueKey('grid'),
+                              controller: scrollController,
+                              padding: const EdgeInsets.all(16),
+                              gridDelegate:
+                                  const SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: 3,
+                                mainAxisSpacing: 8,
+                                crossAxisSpacing: 8,
+                              ),
+                              itemCount: filtered.length,
+                              itemBuilder: (ctx, index) {
+                                final item = filtered[index];
+                                return InkWell(
                                   onTap: item.isVideo
-                                      ? null
+                                      ? () => onPlayVideo?.call(item)
                                       : () {
                                           Navigator.of(ctx).pop();
                                           Navigator.of(context).push(
@@ -402,10 +280,136 @@ void showLumoraMediaSheet(
                                             ),
                                           );
                                         },
-                                ),
-                              );
-                            },
-                          ),
+                                  child: _MediaGridTile(item: item),
+                                );
+                              },
+                            )
+                          : ListView.separated(
+                              key: const ValueKey('list'),
+                              controller: scrollController,
+                              padding: const EdgeInsets.all(16),
+                              itemCount: filtered.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(height: 10),
+                              itemBuilder: (ctx, index) {
+                                final item = filtered[index];
+                                final isFav = favorites.contains(item.path);
+                                final subtitleLabel = item.isVideo
+                                    ? 'MP4 Video • Tap to Play'
+                                    : item.path.endsWith('.dng')
+                                        ? 'RAW DNG • Uncompressed'
+                                        : 'JPEG • Tap to Edit & Grade';
+                                return Material(
+                                  color: LumoraColors.surfaceElevated,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(16),
+                                    side: BorderSide(
+                                      color:
+                                          Colors.white.withValues(alpha: 0.08),
+                                    ),
+                                  ),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: InkWell(
+                                    onTap: item.isVideo
+                                        ? () => onPlayVideo?.call(item)
+                                        : () {
+                                            Navigator.of(ctx).pop();
+                                            Navigator.of(context).push(
+                                              MaterialPageRoute<void>(
+                                                builder: (_) =>
+                                                    _DarkroomGalleryEditorPage(
+                                                  initialItem: item,
+                                                  indexLabel:
+                                                      '${index + 1}/${filtered.length}',
+                                                  onSaveToGallery:
+                                                      onSaveToGallery,
+                                                  onEnhanceWithRecipe:
+                                                      onEnhanceWithRecipe,
+                                                ),
+                                              ),
+                                            );
+                                          },
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(10),
+                                      child: Row(
+                                        children: [
+                                          SizedBox(
+                                            width: 58,
+                                            height: 58,
+                                            child: _MediaGridTile(item: item),
+                                          ),
+                                          const SizedBox(width: 12),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  item.title,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: const TextStyle(
+                                                    fontSize: 13.5,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: LumoraColors
+                                                        .textPrimary,
+                                                  ),
+                                                ),
+                                                const SizedBox(height: 4),
+                                                Text(
+                                                  subtitleLabel,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: const TextStyle(
+                                                    fontSize: 11.5,
+                                                    color: LumoraColors.gold,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          IconButton(
+                                            icon: Icon(
+                                              isFav
+                                                  ? Icons.favorite_rounded
+                                                  : Icons
+                                                      .favorite_border_rounded,
+                                              color: isFav
+                                                  ? LumoraColors.crimson
+                                                  : LumoraColors.textSecondary,
+                                              size: 20,
+                                            ),
+                                            onPressed: () {
+                                              HapticFeedback.selectionClick();
+                                              setSheetState(() {
+                                                if (isFav) {
+                                                  favorites.remove(item.path);
+                                                } else {
+                                                  favorites.add(item.path);
+                                                }
+                                              });
+                                            },
+                                          ),
+                                          IconButton(
+                                            icon: const Icon(
+                                              Icons.download_rounded,
+                                              color: LumoraColors.textPrimary,
+                                              size: 20,
+                                            ),
+                                            tooltip: 'Save to Gallery',
+                                            onPressed: () =>
+                                                onSaveToGallery(item),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                ),
               ),
             ],
           ),
@@ -413,6 +417,120 @@ void showLumoraMediaSheet(
       },
     ),
   );
+}
+
+class _AnimatedMediaFilterBar extends StatelessWidget {
+  const _AnimatedMediaFilterBar({
+    required this.selected,
+    required this.onChanged,
+  });
+
+  final String selected;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: LumoraColors.surfaceElevated,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+      ),
+      child: Row(
+        children: [
+          for (final entry in const [
+            ('all', 'All'),
+            ('photos', 'Photos'),
+            ('videos', 'Videos'),
+            ('favorites', 'Favs'),
+          ])
+            Expanded(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  onChanged(entry.$1);
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 200),
+                  curve: Curves.easeOutCubic,
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  decoration: BoxDecoration(
+                    color: selected == entry.$1
+                        ? LumoraColors.gold
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    entry.$2,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: selected == entry.$1
+                          ? LumoraColors.obsidian
+                          : LumoraColors.textSecondary,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MediaGridTile extends StatelessWidget {
+  const _MediaGridTile({required this.item});
+
+  final SessionMediaItem item;
+
+  @override
+  Widget build(BuildContext context) {
+    final thumbPath = item.isVideo ? item.thumbnailPath : item.path;
+    final file = (thumbPath != null && !thumbPath.endsWith('.dng'))
+        ? File(thumbPath)
+        : null;
+    final hasImage = file != null && file.existsSync();
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(10),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (hasImage)
+            Image.file(file, fit: BoxFit.cover)
+          else
+            Container(
+              color: LumoraColors.surfaceElevated,
+              child: Icon(
+                item.isVideo ? Icons.videocam_rounded : Icons.photo_rounded,
+                color: LumoraColors.gold,
+              ),
+            ),
+          if (item.isVideo)
+            Center(
+              child: Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Colors.black.withValues(alpha: 0.58),
+                  border: Border.all(color: Colors.white.withValues(alpha: 0.6)),
+                ),
+                child: const Icon(
+                  Icons.play_arrow_rounded,
+                  color: Colors.white,
+                  size: 20,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 class _DarkroomGalleryEditorPage extends StatefulWidget {
@@ -443,9 +561,62 @@ class _DarkroomGalleryEditorPageState extends State<_DarkroomGalleryEditorPage> 
   double _contrast = 0.15;
   double _highlights = -0.20;
   double _shadows = 0.20;
+  double _wbKelvin = 5500.0;
+  double _wbTint = 0.0;
   double _denoise = 0.25;
   double _sharpen = 0.20;
   int _lutIndex = 0;
+  int _rotationQuarterTurns = 0;
+  String? _previewPath;
+  Timer? _previewDebounce;
+
+  @override
+  void dispose() {
+    _previewDebounce?.cancel();
+    super.dispose();
+  }
+
+  void _scheduleNativePreview() {
+    final enhance = widget.onEnhanceWithRecipe;
+    final sourcePath = _item.originalPath ?? _item.path;
+    if (enhance == null || sourcePath.endsWith('.dng')) return;
+    _previewDebounce?.cancel();
+    _previewDebounce = Timer(const Duration(milliseconds: 140), () async {
+      final preset = lumoraLutPresets[_lutIndex];
+      final result = await enhance(
+        sourcePath,
+        ImageEditRecipe(
+          exposureEv: _exposureEv,
+          contrast: _contrast,
+          highlights: _highlights,
+          shadows: _shadows,
+          wbKelvin: _wbKelvin,
+          wbTint: _wbTint,
+          denoiseStrength: _denoise,
+          sharpenAmount: _sharpen,
+          lutIntensity: preset.cubeText != null ? 1.0 : 0.0,
+          maxEdge: 960,
+          rotationQuarterTurns: _rotationQuarterTurns,
+        ),
+        preset.cubeText,
+      );
+      if (result != null) {
+        await FileImage(File(result.path)).evict();
+        if (!mounted) return;
+        setState(() {
+          _previewPath = result.path;
+          _item = SessionMediaItem(
+            path: _item.path,
+            title: _item.title,
+            isVideo: _item.isVideo,
+            originalPath: _item.originalPath,
+            thumbnailPath: _item.thumbnailPath,
+            histogram: result.histogram,
+          );
+        });
+      }
+    });
+  }
 
   void _resetEdits() {
     HapticFeedback.selectionClick();
@@ -454,10 +625,14 @@ class _DarkroomGalleryEditorPageState extends State<_DarkroomGalleryEditorPage> 
       _contrast = 0.0;
       _highlights = 0.0;
       _shadows = 0.0;
+      _wbKelvin = 5500.0;
+      _wbTint = 0.0;
       _denoise = 0.0;
       _sharpen = 0.0;
       _lutIndex = 0;
+      _rotationQuarterTurns = 0;
     });
+    _scheduleNativePreview();
   }
 
   Future<void> _applyAndSave() async {
@@ -466,6 +641,7 @@ class _DarkroomGalleryEditorPageState extends State<_DarkroomGalleryEditorPage> 
     final sourcePath = _item.originalPath ?? _item.path;
     if (sourcePath.endsWith('.dng')) return;
 
+    _previewDebounce?.cancel();
     setState(() => _processing = true);
     final preset = lumoraLutPresets[_lutIndex];
     final result = await enhance(
@@ -475,17 +651,25 @@ class _DarkroomGalleryEditorPageState extends State<_DarkroomGalleryEditorPage> 
         contrast: _contrast,
         highlights: _highlights,
         shadows: _shadows,
+        wbKelvin: _wbKelvin,
+        wbTint: _wbTint,
         denoiseStrength: _denoise,
         sharpenAmount: _sharpen,
         lutIntensity: preset.cubeText != null ? 1.0 : 0.0,
+        rotationQuarterTurns: _rotationQuarterTurns,
       ),
       preset.cubeText,
     );
+    if (result != null) {
+      await FileImage(File(result.path)).evict();
+    }
     if (!mounted) return;
     setState(() {
       _processing = false;
       if (result != null) {
         _item = result;
+        _previewPath = null;
+        _rotationQuarterTurns = 0;
         _showOriginal = false;
         _editMode = false;
       }
@@ -496,7 +680,7 @@ class _DarkroomGalleryEditorPageState extends State<_DarkroomGalleryEditorPage> 
   Widget build(BuildContext context) {
     final activePath = (_showOriginal && _item.originalPath != null)
         ? _item.originalPath!
-        : _item.path;
+        : ((_editMode && _previewPath != null) ? _previewPath! : _item.path);
     final file = File(activePath);
     final canEdit =
         widget.onEnhanceWithRecipe != null && !activePath.endsWith('.dng');
@@ -534,7 +718,19 @@ class _DarkroomGalleryEditorPageState extends State<_DarkroomGalleryEditorPage> 
               children: [
                 Center(
                   child: file.existsSync()
-                      ? Image.file(file, fit: BoxFit.contain)
+                      ? GestureDetector(
+                          onLongPressStart: (_) =>
+                              setState(() => _showOriginal = true),
+                          onLongPressEnd: (_) =>
+                              setState(() => _showOriginal = false),
+                          child: RepaintBoundary(
+                            child: Image.file(
+                              file,
+                              fit: BoxFit.contain,
+                              gaplessPlayback: true,
+                            ),
+                          ),
+                        )
                       : Padding(
                           padding: const EdgeInsets.all(24),
                           child: Text(
@@ -624,7 +820,10 @@ class _DarkroomGalleryEditorPageState extends State<_DarkroomGalleryEditorPage> 
                 return ChoiceChip(
                   label: Text(lumoraLutPresets[i].name),
                   selected: selected,
-                  onSelected: (_) => setState(() => _lutIndex = i),
+                  onSelected: (_) {
+                    setState(() => _lutIndex = i);
+                    _scheduleNativePreview();
+                  },
                 );
               },
             ),
@@ -635,32 +834,74 @@ class _DarkroomGalleryEditorPageState extends State<_DarkroomGalleryEditorPage> 
             min: -2.0,
             max: 2.0,
             value: _exposureEv,
-            onChanged: (v) => setState(() => _exposureEv = v),
+            onChanged: (v) {
+              setState(() => _exposureEv = v);
+              _scheduleNativePreview();
+            },
           ),
           _EditSlider(
             label: 'Contrast',
             min: -0.5,
             max: 0.8,
             value: _contrast,
-            onChanged: (v) => setState(() => _contrast = v),
+            onChanged: (v) {
+              setState(() => _contrast = v);
+              _scheduleNativePreview();
+            },
           ),
           _EditSlider(
             label: 'Shadows',
             min: -0.5,
             max: 0.8,
             value: _shadows,
-            onChanged: (v) => setState(() => _shadows = v),
+            onChanged: (v) {
+              setState(() => _shadows = v);
+              _scheduleNativePreview();
+            },
+          ),
+          _EditSlider(
+            label: 'Temp K',
+            min: 2800.0,
+            max: 8500.0,
+            value: _wbKelvin,
+            onChanged: (v) {
+              setState(() => _wbKelvin = v);
+              _scheduleNativePreview();
+            },
+          ),
+          _EditSlider(
+            label: 'Tint',
+            min: -0.5,
+            max: 0.5,
+            value: _wbTint,
+            onChanged: (v) {
+              setState(() => _wbTint = v);
+              _scheduleNativePreview();
+            },
           ),
           _EditSlider(
             label: 'Denoise',
             min: 0.0,
             max: 1.0,
             value: _denoise,
-            onChanged: (v) => setState(() => _denoise = v),
+            onChanged: (v) {
+              setState(() => _denoise = v);
+              _scheduleNativePreview();
+            },
           ),
           const SizedBox(height: 10),
           Row(
             children: [
+              IconButton.outlined(
+                onPressed: () {
+                  HapticFeedback.selectionClick();
+                  setState(() => _rotationQuarterTurns = (_rotationQuarterTurns + 1) % 4);
+                  _scheduleNativePreview();
+                },
+                icon: const Icon(Icons.rotate_right_rounded, size: 18),
+                tooltip: 'Rotate 90°',
+              ),
+              const SizedBox(width: 8),
               Expanded(
                 child: OutlinedButton.icon(
                   onPressed: _resetEdits,

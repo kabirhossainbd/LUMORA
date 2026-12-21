@@ -131,7 +131,13 @@ ThemeData buildLumoraDesignTheme() {
   final base = ThemeData.dark(useMaterial3: true);
   return base.copyWith(
     scaffoldBackgroundColor: LumoraTokens.obsidianBlack,
+    splashFactory: InkSparkle.splashFactory,
     textTheme: base.textTheme.apply(
+      fontFamily: LumoraTokens.fontFamily,
+      bodyColor: LumoraTokens.pureWhite,
+      displayColor: LumoraTokens.pureWhite,
+    ),
+    primaryTextTheme: base.primaryTextTheme.apply(
       fontFamily: LumoraTokens.fontFamily,
       bodyColor: LumoraTokens.pureWhite,
       displayColor: LumoraTokens.pureWhite,

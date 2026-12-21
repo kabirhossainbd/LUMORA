@@ -13,10 +13,11 @@ final class VideoRecorder {
   private var outputUrl: URL?
   private var sessionStarted = false
   private var isRecording = false
+  private var isMuted = false
   private var startWallTime: Date?
   private let writeQueue = DispatchQueue(label: "com.lumora.videowriter")
 
-  func start(width: Int, height: Int, bitrate: Int = 16_000_000) throws {
+  func start(width: Int, height: Int, bitrate: Int = 16_000_000, muted: Bool = false) throws {
     let url = FileManager.default.temporaryDirectory
       .appendingPathComponent("lumora_vid_\(Int(Date().timeIntervalSince1970 * 1000)).mp4")
     outputUrl = url
@@ -65,7 +66,14 @@ final class VideoRecorder {
     self.audioInput = aInput
     self.sessionStarted = false
     self.isRecording = true
+    self.isMuted = muted
     self.startWallTime = Date()
+  }
+
+  func setMuted(_ muted: Bool) {
+    writeQueue.async { [weak self] in
+      self?.isMuted = muted
+    }
   }
 
   func appendVideoFrame(pixelBuffer: CVPixelBuffer, presentationTime: CMTime) {
@@ -92,6 +100,7 @@ final class VideoRecorder {
     writeQueue.async { [weak self] in
       guard let self = self,
             self.isRecording,
+            !self.isMuted,
             self.sessionStarted,
             let writer = self.assetWriter,
             writer.status == .writing,

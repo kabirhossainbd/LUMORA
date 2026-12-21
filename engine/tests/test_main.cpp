@@ -208,6 +208,38 @@ void TestImageQualityBenchmarks() {
   EXPECT_NEAR(peak, 1.0f, 1e-5f);
 }
 
+void TestBurstNightAndHdrFusion() {
+  const int w = 16;
+  const int h = 16;
+  const size_t bytes = w * h * 4;
+  std::vector<uint8_t> f0(bytes, 255);
+  std::vector<uint8_t> f1(bytes, 255);
+  std::vector<uint8_t> f2(bytes, 255);
+  for (size_t i = 0; i < bytes; i += 4) {
+    f0[i + 0] = 90;  f0[i + 1] = 100; f0[i + 2] = 110;
+    f1[i + 0] = 110; f1[i + 1] = 100; f1[i + 2] = 90;
+    f2[i + 0] = 100; f2[i + 1] = 100; f2[i + 2] = 100;
+  }
+  const uint8_t* ptrs[3] = {f0.data(), f1.data(), f2.data()};
+  std::vector<uint8_t> night_out(bytes, 0);
+  EXPECT_TRUE(lumora_fuse_burst_rgba8(ptrs, 3, night_out.data(), w, h, 0) == 1);
+  EXPECT_TRUE(night_out[0] >= 95 && night_out[0] <= 105);
+
+  // HDR fusion: frame 0 clipped bright, frame 1 mid-tone, frame 2 dark.
+  std::vector<uint8_t> h0(bytes, 255);
+  std::vector<uint8_t> h1(bytes, 255);
+  std::vector<uint8_t> h2(bytes, 255);
+  for (size_t i = 0; i < bytes; i += 4) {
+    h0[i + 0] = 250; h0[i + 1] = 250; h0[i + 2] = 250;
+    h1[i + 0] = 128; h1[i + 1] = 128; h1[i + 2] = 128;
+    h2[i + 0] = 12;  h2[i + 1] = 12;  h2[i + 2] = 12;
+  }
+  const uint8_t* hdr_ptrs[3] = {h0.data(), h1.data(), h2.data()};
+  std::vector<uint8_t> hdr_out(bytes, 0);
+  EXPECT_TRUE(lumora_fuse_burst_rgba8(hdr_ptrs, 3, hdr_out.data(), w, h, 1) == 1);
+  EXPECT_TRUE(hdr_out[0] >= 115 && hdr_out[0] <= 145);
+}
+
 }  // namespace
 
 int main() {
@@ -217,6 +249,7 @@ int main() {
   TestCubeLutParseAndInterpolate();
   TestCubeLutRejectsMalformed();
   TestImageQualityBenchmarks();
+  TestBurstNightAndHdrFusion();
 
   if (g_failures == 0) {
     std::cout << "ALL LUMORA ENGINE TESTS PASSED\n";

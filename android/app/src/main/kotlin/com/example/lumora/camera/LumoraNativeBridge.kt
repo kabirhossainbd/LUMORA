@@ -46,4 +46,16 @@ object LumoraNativeBridge {
         height: Int,
         numBins: Int,
     ): FloatArray?
+
+    /**
+     * Fuses multiple RGBA8 burst frames via the shared C++17 engine
+     * (temporal Night denoise when hdrMode=false, exposure fusion when hdrMode=true).
+     */
+    external fun nativeFuseBurstRgba8(
+        frames: Array<ByteArray>,
+        dstRgba: ByteArray,
+        width: Int,
+        height: Int,
+        hdrMode: Boolean,
+    ): Boolean
 }

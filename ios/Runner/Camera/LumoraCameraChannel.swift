@@ -10,8 +10,11 @@ final class LumoraCameraChannel: NSObject {
 
   private let channel: FlutterMethodChannel
   private let telemetryChannel: FlutterEventChannel
+  private let textureRegistry: FlutterTextureRegistry
   private let thermalMonitor = ThermalMonitor()
   private let engine: AVFoundationEngine
+  private var videoPlayerTexture: LumoraVideoPlayerTexture?
+  private var videoTextureId: Int64 = -1
 
   init(messenger: FlutterBinaryMessenger, textureRegistry: FlutterTextureRegistry) {
     self.channel = FlutterMethodChannel(
@@ -22,6 +25,7 @@ final class LumoraCameraChannel: NSObject {
       name: LumoraCameraChannel.telemetryChannelName,
       binaryMessenger: messenger
     )
+    self.textureRegistry = textureRegistry
     self.engine = AVFoundationEngine(textureRegistry: textureRegistry)
     super.init()
     self.telemetryChannel.setStreamHandler(thermalMonitor)
@@ -40,6 +44,26 @@ final class LumoraCameraChannel: NSObject {
         "engineVersion": LumoraEngineBridge.engineVersion(),
         "osVersion": "iOS \(version)",
       ])
+    case "getAppPrefs":
+      let seen = UserDefaults.standard.bool(forKey: "lumora_onboarding_seen")
+      var totalBytes: Int64 = 0
+      var usedBytes: Int64 = 0
+      if let attrs = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory()),
+         let total = attrs[.systemSize] as? NSNumber,
+         let free = attrs[.systemFreeSize] as? NSNumber {
+        totalBytes = total.int64Value
+        usedBytes = max(0, total.int64Value - free.int64Value)
+      }
+      result([
+        "onboardingSeen": seen,
+        "storageTotalBytes": totalBytes,
+        "storageUsedBytes": usedBytes,
+      ])
+    case "setOnboardingSeen":
+      let args = call.arguments as? [String: Any]
+      let seen = args?["seen"] as? Bool ?? true
+      UserDefaults.standard.set(seen, forKey: "lumora_onboarding_seen")
+      result(nil)
     case "requestPermissions":
       AVCaptureDevice.requestAccess(for: .video) { camGranted in
         AVCaptureDevice.requestAccess(for: .audio) { micGranted in
@@ -110,6 +134,42 @@ final class LumoraCameraChannel: NSObject {
       let zoom = (args?["zoom"] as? NSNumber)?.doubleValue ?? 1.0
       engine.setZoom(zoom)
       result(nil)
+    case "setAssists":
+      let args = call.arguments as? [String: Any]
+      engine.setAssists(
+        focusPeaking: args?["focusPeaking"] as? Bool ?? false,
+        zebras: args?["zebras"] as? Bool ?? false,
+        falseColor: args?["falseColor"] as? Bool ?? false,
+        histogram: args?["histogram"] as? Bool ?? false
+      )
+      result(nil)
+    case "setExposureEv":
+      let args = call.arguments as? [String: Any]
+      let ev = (args?["ev"] as? NSNumber)?.floatValue ?? 0.0
+      engine.setExposureEv(ev)
+      result(nil)
+    case "setStabilization":
+      let args = call.arguments as? [String: Any]
+      let enabled = args?["enabled"] as? Bool ?? false
+      engine.setStabilization(enabled)
+      result(nil)
+    case "setAeLock":
+      let args = call.arguments as? [String: Any]
+      let locked = args?["locked"] as? Bool ?? false
+      engine.setAeLock(locked)
+      result(nil)
+    case "setPortraitBokeh":
+      let args = call.arguments as? [String: Any]
+      let enabled = args?["enabled"] as? Bool ?? false
+      engine.setPortraitBokeh(enabled)
+      result(nil)
+    case "setBeautyLevel":
+      result(nil)
+    case "setFrameAspect":
+      let args = call.arguments as? [String: Any]
+      let aspect = (args?["aspect"] as? NSNumber)?.floatValue ?? 0.0
+      engine.setFrameAspect(aspect)
+      result(nil)
     case "capturePhoto":
       let args = call.arguments as? [String: Any]
       let captureRaw = args?["captureRaw"] as? Bool ?? false
@@ -121,10 +181,21 @@ final class LumoraCameraChannel: NSObject {
           result(FlutterError(code: "CAPTURE_ERROR", message: error.localizedDescription, details: nil))
         }
       }
+    case "captureBurst":
+      engine.capturePhoto(captureRaw: false) { outcome in
+        switch outcome {
+        case .success(let payload):
+          result(payload)
+        case .failure(let error):
+          result(FlutterError(code: "CAPTURE_ERROR", message: error.localizedDescription, details: nil))
+        }
+      }
     case "startRecording":
       let args = call.arguments as? [String: Any]
+      let fps = args?["fps"] as? Int ?? 30
       let bitrate = args?["bitrate"] as? Int ?? 16_000_000
-      engine.startRecording(bitrate: bitrate) { outcome in
+      let muted = args?["muted"] as? Bool ?? false
+      engine.startRecording(fps: fps, bitrate: bitrate, muted: muted) { outcome in
         switch outcome {
         case .success:
           result(nil)
@@ -136,6 +207,95 @@ final class LumoraCameraChannel: NSObject {
       engine.stopRecording { payload in
         result(payload)
       }
+    case "setRecordingMuted":
+      let args = call.arguments as? [String: Any]
+      let muted = args?["muted"] as? Bool ?? false
+      engine.setRecordingMuted(muted)
+      result(nil)
+    case "pauseRecording":
+      result(nil)
+    case "resumeRecording":
+      result(nil)
+    case "openVideoTexture":
+      guard let args = call.arguments as? [String: Any],
+            let path = args["path"] as? String,
+            FileManager.default.fileExists(atPath: path) else {
+        result(FlutterError(code: "INVALID_ARGS", message: "Valid video path is required.", details: nil))
+        return
+      }
+      closeVideoTextureInternal()
+      let playerTex = LumoraVideoPlayerTexture(
+        url: URL(fileURLWithPath: path),
+        registry: textureRegistry
+      ) { [weak self] payload in
+        self?.videoPlayerTexture = playerTex
+        result(payload)
+      }
+      self.videoPlayerTexture = playerTex
+      self.videoTextureId = playerTex.textureId
+    case "setVideoTexturePlayback":
+      let args = call.arguments as? [String: Any]
+      let playing = args?["playing"] as? Bool
+      let muted = args?["muted"] as? Bool
+      let looping = args?["looping"] as? Bool
+      let speed = (args?["speed"] as? NSNumber)?.floatValue
+      videoPlayerTexture?.updatePlayback(
+        playing: playing,
+        muted: muted,
+        looping: looping,
+        speed: speed
+      )
+      result(nil)
+    case "seekVideoTexture":
+      let args = call.arguments as? [String: Any]
+      let posMs = args?["positionMs"] as? Int ?? 0
+      videoPlayerTexture?.seek(positionMs: posMs)
+      result(nil)
+    case "getVideoTexturePosition":
+      result(videoPlayerTexture?.currentPosition() ?? ["positionMs": 0, "isPlaying": false])
+    case "closeVideoTexture":
+      closeVideoTextureInternal()
+      result(nil)
+    case "playVideo":
+      result(nil)
+    case "listSessionMedia":
+      let fm = FileManager.default
+      let dir = fm.temporaryDirectory
+      let urls = (try? fm.contentsOfDirectory(
+        at: dir,
+        includingPropertiesForKeys: [.contentModificationDateKey],
+        options: [.skipsHiddenFiles]
+      )) ?? []
+      let items: [[String: Any]] = urls
+        .filter { url in
+          let name = url.lastPathComponent
+          return name.hasPrefix("lumora_") &&
+            !name.hasSuffix("_preview_tmp.jpg") &&
+            !name.hasSuffix("_processed.jpg") &&
+            (name.hasSuffix(".jpg") || name.hasSuffix(".dng") || name.hasSuffix(".mp4"))
+        }
+        .sorted { a, b in
+          let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+          let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+          return da > db
+        }
+        .prefix(100)
+        .map { url in
+          let isVid = url.pathExtension.lowercased() == "mp4"
+          return [
+            "path": url.path,
+            "originalPath": url.path,
+            "isVideo": isVid,
+            "title": isVid ? "VIDEO" : (url.pathExtension.lowercased() == "dng" ? "RAW DNG" : "PHOTO"),
+          ]
+        }
+      result(items)
+    case "deleteMediaFile":
+      if let args = call.arguments as? [String: Any],
+         let path = args["path"] as? String {
+        try? FileManager.default.removeItem(atPath: path)
+      }
+      result(nil)
     case "processPhoto":
       guard let args = call.arguments as? [String: Any],
             let originalPath = args["originalPath"] as? String,
@@ -292,9 +452,129 @@ final class LumoraCameraChannel: NSObject {
     }
   }
 
+  private func closeVideoTextureInternal() {
+    if videoTextureId >= 0 {
+      textureRegistry.unregisterTexture(videoTextureId)
+      videoTextureId = -1
+    }
+    videoPlayerTexture?.dispose()
+    videoPlayerTexture = nil
+  }
+
   func dispose() {
+    closeVideoTextureInternal()
     channel.setMethodCallHandler(nil)
     telemetryChannel.setStreamHandler(nil)
     engine.stopPreview()
+  }
+}
+
+private final class LumoraVideoPlayerTexture: NSObject, FlutterTexture {
+  private let player: AVPlayer
+  private let output: AVPlayerItemVideoOutput
+  private let registry: FlutterTextureRegistry
+  private var displayLink: CADisplayLink?
+  private var isLooping = false
+  private var currentSpeed: Float = 1.0
+  var textureId: Int64 = -1
+
+  init(
+    url: URL,
+    registry: FlutterTextureRegistry,
+    onReady: @escaping ([String: Any]) -> Void
+  ) {
+    let attrs: [String: Any] = [
+      kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+    ]
+    self.output = AVPlayerItemVideoOutput(pixelBufferAttributes: attrs)
+    let item = AVPlayerItem(url: url)
+    item.add(self.output)
+    self.player = AVPlayer(playerItem: item)
+    self.registry = registry
+    super.init()
+
+    self.textureId = registry.register(self)
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(playerDidFinish),
+      name: .AVPlayerItemDidPlayToEndTime,
+      object: item
+    )
+
+    let link = CADisplayLink(target: self, selector: #selector(onTick))
+    link.add(to: .main, forMode: .common)
+    self.displayLink = link
+
+    self.player.play()
+    DispatchQueue.main.async {
+      let track = item.asset.tracks(withMediaType: .video).first
+      let size = track?.naturalSize ?? CGSize(width: 1080, height: 1920)
+      let durationMs = Int(CMTimeGetSeconds(item.asset.duration) * 1000.0)
+      onReady([
+        "textureId": self.textureId,
+        "width": Int(abs(size.width)),
+        "height": Int(abs(size.height)),
+        "durationMs": max(0, durationMs),
+      ])
+    }
+  }
+
+  @objc private func onTick() {
+    let time = output.itemTime(forHostTime: CACurrentMediaTime())
+    if output.hasNewPixelBuffer(forItemTime: time) {
+      registry.textureFrameAvailable(textureId)
+    }
+  }
+
+  @objc private func playerDidFinish() {
+    if isLooping {
+      player.seek(to: .zero)
+      player.rate = currentSpeed
+    }
+  }
+
+  func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
+    let time = output.itemTime(forHostTime: CACurrentMediaTime())
+    guard let buf = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil) else {
+      return nil
+    }
+    return Unmanaged.passRetained(buf)
+  }
+
+  func updatePlayback(playing: Bool?, muted: Bool?, looping: Bool?, speed: Float?) {
+    if let looping = looping { isLooping = looping }
+    if let muted = muted { player.isMuted = muted }
+    if let speed = speed {
+      currentSpeed = speed
+      if player.rate != 0 { player.rate = speed }
+    }
+    if let playing = playing {
+      if playing {
+        player.play()
+        player.rate = currentSpeed
+      } else {
+        player.pause()
+      }
+    }
+  }
+
+  func seek(positionMs: Int) {
+    let t = CMTime(value: Int64(positionMs), timescale: 1000)
+    player.seek(to: t, toleranceBefore: .zero, toleranceAfter: .zero)
+  }
+
+  func currentPosition() -> [String: Any] {
+    let posMs = Int(CMTimeGetSeconds(player.currentTime()) * 1000.0)
+    return [
+      "positionMs": max(0, posMs),
+      "isPlaying": player.rate > 0,
+    ]
+  }
+
+  func dispose() {
+    NotificationCenter.default.removeObserver(self)
+    displayLink?.invalidate()
+    displayLink = nil
+    player.pause()
   }
 }

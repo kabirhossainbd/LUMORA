@@ -59,6 +59,23 @@ final class CapabilityProbe {
       supportsRaw = !photoOutput.availableRawPhotoPixelFormatTypes.isEmpty
     }
 
+    var supportsHevc = false
+    if #available(iOS 11.0, *) {
+      supportsHevc = true
+    }
+
+    let videoTiers: [(Int32, Int32)] = [(3840, 2160), (1920, 1080), (1280, 720)]
+    let supportedVideoSizes: [[Int]] = videoTiers.compactMap { (w, h) in
+      let supported = device.formats.contains { format in
+        let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        return dims.width >= w && dims.height >= h
+      }
+      return supported ? [Int(w), Int(h)] : nil
+    }
+
+    let maxPhotoDims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+    let maxZoom = Double(min(device.activeFormat.videoMaxZoomFactor, 50.0))
+
     return [
       "cameraId": device.uniqueID,
       "facing": facing,
@@ -71,8 +88,13 @@ final class CapabilityProbe {
       "flashSupported": device.hasFlash,
       "isoRange": [Int(minIso.rounded()), Int(maxIso.rounded())],
       "exposureTimeRangeNs": [minExpNs, maxExpNs],
-      "focalLengthsMm": [Double(device.lensAperture)],
+      "focalLengthsMm": [Double](),
       "targetFpsRanges": fpsRanges,
+      "maxZoom": maxZoom,
+      "maxPhotoSize": [Int(maxPhotoDims.width), Int(maxPhotoDims.height)],
+      "supportedVideoSizes": supportedVideoSizes,
+      "supportsHevc": supportsHevc,
+      "supportsStabilization": device.activeFormat.isVideoStabilizationModeSupported(.standard),
     ]
   }
 }

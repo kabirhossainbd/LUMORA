@@ -104,7 +104,7 @@ void main() {
 
     expect(find.text('Capture. Create. Inspire.'), findsOneWidget);
     expect(find.text('Next'), findsOneWidget);
-    expect(calls, isEmpty);
+    expect(calls.where((c) => c != 'listSessionMedia'), isEmpty);
 
     await tester.tap(find.text('Next'));
     await tester.pumpAndSettle();
@@ -148,9 +148,32 @@ void main() {
     // Switch to Video mode and record/stop
     await tester.tap(find.text('Video'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byType(LumoraShutterButton));
+    expect(find.text('1080P'), findsOneWidget);
+    expect(find.text('30FPS'), findsOneWidget);
+    expect(find.text('16M'), findsOneWidget);
+    expect(find.text('H.264'), findsOneWidget);
+    expect(find.text('MIC'), findsOneWidget);
+
+    await tester.tap(find.text('PRO').last);
     await tester.pumpAndSettle();
+    expect(find.byType(LumoraProWheel), findsOneWidget);
+    await tester.tap(find.text('PRO').last);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(LumoraShutterButton));
+    await tester.pump(const Duration(milliseconds: 300));
     expect(calls, contains('startRecording'));
+    await tester.tap(find.text('PAUSE'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(calls, contains('pauseRecording'));
+    expect(find.text('RESUME'), findsOneWidget);
+    await tester.tap(find.text('RESUME'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(calls, contains('resumeRecording'));
+    await tester.tap(find.text('MIC'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(calls, contains('setRecordingMuted'));
+    expect(find.text('MUTE'), findsOneWidget);
     await tester.tap(find.byType(LumoraShutterButton));
     await tester.pumpAndSettle();
     expect(calls, contains('stopRecording'));
@@ -174,7 +197,7 @@ void main() {
     await tester.tap(find.byTooltip('Settings'));
     await tester.pumpAndSettle();
     expect(find.text('Settings'), findsOneWidget);
-    expect(find.text('Camera Settings'), findsOneWidget);
+    expect(find.text('CAPTURE & VIDEO'), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
 
@@ -186,7 +209,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // Open Premium screen
-    await tester.tap(find.text('PRO'));
+    await tester.tap(find.text('PRO').first);
     await tester.pumpAndSettle();
     expect(find.text('LUMORA Pro'), findsOneWidget);
   });

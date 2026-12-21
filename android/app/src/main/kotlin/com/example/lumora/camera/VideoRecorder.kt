@@ -25,8 +25,18 @@ class VideoRecorder(
     private val height: Int,
     private val fps: Int = 30,
     private val bitrate: Int = 16_000_000,
+    private val useHevc: Boolean = false,
+    initialMuted: Boolean = false,
     private val onAudioLevel: ((Float) -> Unit)? = null,
 ) {
+    @Volatile
+    var isMuted: Boolean = initialMuted
+
+    @Volatile
+    private var isPaused: Boolean = false
+    private var pauseStartMs: Long = 0L
+    @Volatile
+    private var totalPausedMs: Long = 0L
     private var videoCodec: MediaCodec? = null
     private var audioCodec: MediaCodec? = null
     private var audioRecord: AudioRecord? = null
@@ -52,13 +62,14 @@ class VideoRecorder(
         outputFile = outFile
         File(context.filesDir, LOCK_FILE_NAME).writeText(outFile.absolutePath)
 
-        val videoFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+        val mime = if (useHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
+        val videoFormat = MediaFormat.createVideoFormat(mime, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }
-        val vCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
+        val vCodec = MediaCodec.createEncoderByType(mime).apply {
             configure(videoFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         }
         val surface = vCodec.createInputSurface()
@@ -104,11 +115,29 @@ class VideoRecorder(
         return surface
     }
 
+    fun pause() {
+        if (isRecording.get() && !isPaused) {
+            pauseStartMs = SystemClock.elapsedRealtime()
+            isPaused = true
+        }
+    }
+
+    fun resume() {
+        if (isRecording.get() && isPaused) {
+            totalPausedMs += (SystemClock.elapsedRealtime() - pauseStartMs).coerceAtLeast(0L)
+            isPaused = false
+        }
+    }
+
     fun stop(): Pair<String, Long> {
         if (!isRecording.getAndSet(false)) {
             return (outputFile?.absolutePath ?: "") to 0L
         }
-        val durationMs = SystemClock.elapsedRealtime() - startTimeMs
+        if (isPaused) {
+            totalPausedMs += (SystemClock.elapsedRealtime() - pauseStartMs).coerceAtLeast(0L)
+            isPaused = false
+        }
+        val durationMs = (SystemClock.elapsedRealtime() - startTimeMs - totalPausedMs).coerceAtLeast(0L)
 
         runCatching { videoCodec?.signalEndOfInputStream() }
         runCatching { videoDrainThread?.join(2000) }
@@ -173,28 +202,39 @@ class VideoRecorder(
             while (isRecording.get()) {
                 val read = recorder.read(pcmBuffer, 0, pcmBuffer.size)
                 if (read > 0) {
+                    if (isPaused) {
+                        onAudioLevel?.invoke(0f)
+                        continue
+                    }
+                    if (isMuted) {
+                        pcmBuffer.fill(0, 0, read)
+                    }
                     val nowMs = SystemClock.elapsedRealtime()
                     if (onAudioLevel != null && nowMs - lastLevelEmitMs >= 80L) {
                         lastLevelEmitMs = nowMs
-                        var sumSq = 0.0
-                        var samples = 0
-                        var i = 0
-                        while (i + 1 < read) {
-                            val s = ((pcmBuffer[i + 1].toInt() shl 8) or (pcmBuffer[i].toInt() and 0xFF)).toShort().toDouble()
-                            sumSq += s * s
-                            samples++
-                            i += 2
+                        if (isMuted) {
+                            onAudioLevel.invoke(0f)
+                        } else {
+                            var sumSq = 0.0
+                            var samples = 0
+                            var i = 0
+                            while (i + 1 < read) {
+                                val s = ((pcmBuffer[i + 1].toInt() shl 8) or (pcmBuffer[i].toInt() and 0xFF)).toShort().toDouble()
+                                sumSq += s * s
+                                samples++
+                                i += 2
+                            }
+                            val rms = if (samples > 0) kotlin.math.sqrt(sumSq / samples) / 32768.0 else 0.0
+                            val normalized = (rms * 4.2).toFloat().coerceIn(0f, 1f)
+                            onAudioLevel.invoke(normalized)
                         }
-                        val rms = if (samples > 0) kotlin.math.sqrt(sumSq / samples) / 32768.0 else 0.0
-                        val normalized = (rms * 4.2).toFloat().coerceIn(0f, 1f)
-                        onAudioLevel.invoke(normalized)
                     }
                     val inIdx = codec.dequeueInputBuffer(10_000)
                     if (inIdx >= 0) {
                         val inBuf: ByteBuffer? = codec.getInputBuffer(inIdx)
                         inBuf?.clear()
                         inBuf?.put(pcmBuffer, 0, read)
-                        val ptsUs = SystemClock.elapsedRealtimeNanos() / 1000L
+                        val ptsUs = (SystemClock.elapsedRealtimeNanos() / 1000L) - (totalPausedMs * 1000L)
                         codec.queueInputBuffer(inIdx, 0, read, ptsUs, 0)
                     }
                 }

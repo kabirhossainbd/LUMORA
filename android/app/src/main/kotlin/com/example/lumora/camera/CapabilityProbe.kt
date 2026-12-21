@@ -1,9 +1,12 @@
 package com.example.lumora.camera
 
 import android.content.Context
+import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
+import android.media.MediaCodecList
+import android.media.MediaRecorder
 import android.os.Build
 
 /**
@@ -77,6 +80,34 @@ object CapabilityProbe {
         val maxZoom = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM)
             ?.toDouble() ?: 4.0
 
+        val streamMap = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val maxPhotoSize = streamMap?.getOutputSizes(ImageFormat.JPEG)
+            ?.maxByOrNull { it.width * it.height }
+            ?.let { listOf(it.width, it.height) }
+
+        val standardVideoTiers = listOf(
+            3840 to 2160,
+            1920 to 1080,
+            1280 to 720,
+        )
+        val rawVideoSizes = streamMap?.getOutputSizes(MediaRecorder::class.java) ?: emptyArray()
+        val supportedVideoSizes = standardVideoTiers
+            .filter { (w, h) -> rawVideoSizes.any { it.width == w && it.height == h } }
+            .map { (w, h) -> listOf(w, h) }
+
+        val supportsHevc = runCatching {
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+                info.isEncoder && info.supportedTypes.any { it.equals("video/hevc", ignoreCase = true) }
+            }
+        }.getOrDefault(false)
+
+        val videoStabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+            ?: IntArray(0)
+        val oisModes = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+            ?: IntArray(0)
+        val supportsStabilization = videoStabModes.contains(CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_ON) ||
+            oisModes.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON)
+
         return mapOf(
             "cameraId" to cameraId,
             "facing" to facing,
@@ -92,6 +123,10 @@ object CapabilityProbe {
             "focalLengthsMm" to focalLengths,
             "targetFpsRanges" to fpsRanges,
             "maxZoom" to maxZoom,
+            "maxPhotoSize" to maxPhotoSize,
+            "supportedVideoSizes" to supportedVideoSizes,
+            "supportsHevc" to supportsHevc,
+            "supportsStabilization" to supportsStabilization,
         )
     }
 }

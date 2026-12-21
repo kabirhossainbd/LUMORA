@@ -95,4 +95,13 @@ int lumora_compute_luma_histogram_rgba8(const uint8_t* src_rgba, int width,
              : 0;
 }
 
+int lumora_fuse_burst_rgba8(const uint8_t* const* frames, int num_frames,
+                            uint8_t* dst_rgba, int width, int height,
+                            int hdr_mode) {
+  return lumora::FuseBurstRgba8(frames, num_frames, dst_rgba, width, height,
+                                hdr_mode != 0)
+             ? 1
+             : 0;
+}
+
 }  // extern "C"

@@ -62,6 +62,10 @@ class CameraCapability {
     this.focalLengthsMm = const [],
     this.targetFpsRanges = const [],
     this.maxZoom = 8.0,
+    this.maxPhotoSize,
+    this.supportedVideoSizes = const [],
+    this.supportsHevc = false,
+    this.supportsStabilization = false,
   });
 
   factory CameraCapability.fromMap(Map<Object?, Object?> map) {
@@ -69,6 +73,8 @@ class CameraCapability {
     final expRaw = map['exposureTimeRangeNs'] as List<Object?>?;
     final focalRaw = map['focalLengthsMm'] as List<Object?>?;
     final fpsRaw = map['targetFpsRanges'] as List<Object?>?;
+    final maxPhotoRaw = map['maxPhotoSize'] as List<Object?>?;
+    final videoSizesRaw = map['supportedVideoSizes'] as List<Object?>?;
 
     return CameraCapability(
       cameraId: (map['cameraId'] as String?) ?? '',
@@ -98,6 +104,17 @@ class CameraCapability {
               .toList() ??
           const [],
       maxZoom: (map['maxZoom'] as num?)?.toDouble() ?? 8.0,
+      maxPhotoSize: maxPhotoRaw != null && maxPhotoRaw.length == 2
+          ? [(maxPhotoRaw[0] as num).toInt(), (maxPhotoRaw[1] as num).toInt()]
+          : null,
+      supportedVideoSizes: videoSizesRaw
+              ?.whereType<List<Object?>>()
+              .where((r) => r.length == 2)
+              .map((r) => [(r[0] as num).toInt(), (r[1] as num).toInt()])
+              .toList() ??
+          const [],
+      supportsHevc: (map['supportsHevc'] as bool?) ?? false,
+      supportsStabilization: (map['supportsStabilization'] as bool?) ?? false,
     );
   }
 
@@ -115,6 +132,10 @@ class CameraCapability {
   final List<double> focalLengthsMm;
   final List<List<int>> targetFpsRanges;
   final double maxZoom;
+  final List<int>? maxPhotoSize;
+  final List<List<int>> supportedVideoSizes;
+  final bool supportsHevc;
+  final bool supportsStabilization;
 }
 
 class DeviceCapabilityReport {
@@ -169,18 +190,24 @@ class VideoRecordingConfig {
     this.height = 1080,
     this.fps = 30,
     this.bitrate = 16000000,
+    this.muted = false,
+    this.useHevc = false,
   });
 
   final int width;
   final int height;
   final int fps;
   final int bitrate;
+  final bool muted;
+  final bool useHevc;
 
   Map<String, Object> toMap() => {
     'width': width,
     'height': height,
     'fps': fps,
     'bitrate': bitrate,
+    'muted': muted,
+    'useHevc': useHevc,
   };
 }
 
@@ -215,21 +242,47 @@ class ThermalTelemetry {
   final double? audioLevel;
 }
 
+class VideoTextureSession {
+  const VideoTextureSession({
+    required this.textureId,
+    required this.width,
+    required this.height,
+    required this.durationMs,
+  });
+
+  factory VideoTextureSession.fromMap(Map<Object?, Object?> map) {
+    return VideoTextureSession(
+      textureId: (map['textureId'] as num).toInt(),
+      width: (map['width'] as num?)?.toInt() ?? 1080,
+      height: (map['height'] as num?)?.toInt() ?? 1920,
+      durationMs: (map['durationMs'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  final int textureId;
+  final int width;
+  final int height;
+  final int durationMs;
+}
+
 class RecordedVideo {
   const RecordedVideo({
     required this.path,
     required this.durationMs,
+    this.thumbnailPath,
   });
 
   factory RecordedVideo.fromMap(Map<Object?, Object?> map) {
     return RecordedVideo(
       path: (map['path'] as String?) ?? '',
       durationMs: (map['durationMs'] as num?)?.toInt() ?? 0,
+      thumbnailPath: map['thumbnailPath'] as String?,
     );
   }
 
   final String path;
   final int durationMs;
+  final String? thumbnailPath;
 }
 
 class PreviewSession {
@@ -255,6 +308,7 @@ class PreviewSession {
 class CapturedPhoto {
   const CapturedPhoto({
     required this.originalPath,
+    this.rawPath,
     required this.width,
     required this.height,
   });
@@ -262,12 +316,14 @@ class CapturedPhoto {
   factory CapturedPhoto.fromMap(Map<Object?, Object?> map) {
     return CapturedPhoto(
       originalPath: (map['originalPath'] as String?) ?? '',
+      rawPath: map['rawPath'] as String?,
       width: (map['width'] as num?)?.toInt() ?? 0,
       height: (map['height'] as num?)?.toInt() ?? 0,
     );
   }
 
   final String originalPath;
+  final String? rawPath;
   final int width;
   final int height;
 }
@@ -284,6 +340,8 @@ class ImageEditRecipe {
     this.denoiseStrength = 0.0,
     this.sharpenAmount = 0.0,
     this.lutIntensity = 0.0,
+    this.maxEdge = 0,
+    this.rotationQuarterTurns = 0,
   });
 
   final double exposureEv;
@@ -296,6 +354,8 @@ class ImageEditRecipe {
   final double denoiseStrength;
   final double sharpenAmount;
   final double lutIntensity;
+  final int maxEdge;
+  final int rotationQuarterTurns;
 
   Map<String, Object?> toMap() => {
     'exposureEv': exposureEv,
@@ -308,6 +368,8 @@ class ImageEditRecipe {
     'denoiseStrength': denoiseStrength,
     'sharpenAmount': sharpenAmount,
     'lutIntensity': lutIntensity,
+    'maxEdge': maxEdge,
+    'rotationQuarterTurns': rotationQuarterTurns,
   };
 }
 
@@ -540,6 +602,16 @@ class LumoraCameraClient {
     await _channel.invokeMethod<void>('setFrameAspect', {'aspect': aspect});
   }
 
+  Future<void> setBeautyLevel(double level) async {
+    try {
+      await _channel.invokeMethod<void>('setBeautyLevel', {
+        'level': level.clamp(0.0, 1.0),
+      });
+    } on MissingPluginException {
+      // Ignore on unsupported test/desktop targets.
+    }
+  }
+
   Future<CapturedPhoto> capturePhoto({
     bool captureRaw = false,
   }) async {
@@ -556,6 +628,24 @@ class LumoraCameraClient {
       );
     }
     return CapturedPhoto.fromMap(result);
+  }
+
+  Future<CapturedPhoto> captureBurst({
+    String mode = 'night',
+    int count = 3,
+  }) async {
+    try {
+      final result = await _channel.invokeMapMethod<Object?, Object?>(
+        'captureBurst',
+        {'mode': mode, 'count': count},
+      );
+      if (result == null) {
+        return await capturePhoto();
+      }
+      return CapturedPhoto.fromMap(result);
+    } on MissingPluginException {
+      return capturePhoto();
+    }
   }
 
   Future<void> startRecording({VideoRecordingConfig? config}) async {
@@ -576,6 +666,102 @@ class LumoraCameraClient {
       );
     }
     return RecordedVideo.fromMap(result);
+  }
+
+  Future<void> setRecordingMuted(bool muted) async {
+    try {
+      await _channel.invokeMethod<void>('setRecordingMuted', {'muted': muted});
+    } on MissingPluginException {
+      // Ignore on unsupported test/desktop targets.
+    }
+  }
+
+  Future<void> pauseRecording() async {
+    try {
+      await _channel.invokeMethod<void>('pauseRecording');
+    } on MissingPluginException {
+      // Ignore on unsupported test/desktop targets.
+    }
+  }
+
+  Future<void> resumeRecording() async {
+    try {
+      await _channel.invokeMethod<void>('resumeRecording');
+    } on MissingPluginException {
+      // Ignore on unsupported test/desktop targets.
+    }
+  }
+
+  Future<void> playVideo(String path) async {
+    try {
+      await _channel.invokeMethod<void>('playVideo', {'path': path});
+    } on MissingPluginException {
+      // Ignore on unsupported test/desktop targets.
+    }
+  }
+
+  Future<VideoTextureSession?> openVideoTexture(String path) async {
+    try {
+      final result = await _channel.invokeMapMethod<Object?, Object?>(
+        'openVideoTexture',
+        {'path': path},
+      );
+      if (result == null) return null;
+      return VideoTextureSession.fromMap(result);
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  Future<void> setVideoTexturePlayback({
+    bool? playing,
+    bool? muted,
+    bool? looping,
+    double? speed,
+  }) async {
+    try {
+      await _channel.invokeMethod<void>('setVideoTexturePlayback', {
+        'playing': ?playing,
+        'muted': ?muted,
+        'looping': ?looping,
+        'speed': ?speed,
+      });
+    } on MissingPluginException {
+      // Ignore
+    }
+  }
+
+  Future<void> seekVideoTexture(int positionMs) async {
+    try {
+      await _channel.invokeMethod<void>('seekVideoTexture', {
+        'positionMs': positionMs,
+      });
+    } on MissingPluginException {
+      // Ignore
+    }
+  }
+
+  Future<({int positionMs, bool isPlaying})> getVideoTexturePosition() async {
+    try {
+      final result = await _channel.invokeMapMethod<Object?, Object?>(
+        'getVideoTexturePosition',
+      );
+      if (result == null) return (positionMs: 0, isPlaying: false);
+      return (
+        positionMs: (result['positionMs'] as num?)?.toInt() ?? 0,
+        isPlaying: (result['isPlaying'] as bool?) ?? false,
+      );
+    } on MissingPluginException {
+      return (positionMs: 0, isPlaying: false);
+    }
+  }
+
+  Future<void> closeVideoTexture() async {
+    try {
+      await _channel.invokeMethod<void>('closeVideoTexture');
+    } on MissingPluginException {
+      // Ignore
+    }
   }
 
   Future<ProcessedPhotoResult> processPhoto({
@@ -609,5 +795,26 @@ class LumoraCameraClient {
       {'path': path, 'isVideo': isVideo},
     );
     return result ?? path;
+  }
+
+  Future<List<Map<String, Object?>>> listSessionMedia() async {
+    try {
+      final raw = await _channel.invokeListMethod<Object?>('listSessionMedia');
+      if (raw == null) return const [];
+      return raw
+          .whereType<Map<Object?, Object?>>()
+          .map((m) => m.map((k, v) => MapEntry(k.toString(), v)))
+          .toList(growable: false);
+    } on MissingPluginException {
+      return const [];
+    }
+  }
+
+  Future<void> deleteMediaFile(String path) async {
+    try {
+      await _channel.invokeMethod<void>('deleteMediaFile', {'path': path});
+    } on MissingPluginException {
+      // Ignore on unsupported test/desktop targets.
+    }
   }
 }

@@ -198,27 +198,52 @@ class _LumoraHomeDashboardState extends State<LumoraHomeDashboard> {
                 ],
               ),
             ),
-            // Tab Body
+            // Tab Body with smooth motion transition
             Expanded(
-              child: switch (_activeTab) {
-                _DashboardTab.home => ListView(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
-                    children: [
-                      _buildHeroBanner(),
-                      const SizedBox(height: 14),
-                      _buildFeatureGrid(),
-                      const SizedBox(height: 14),
-                      _buildQuickToolsCard(),
-                      const SizedBox(height: 14),
-                      _buildStorageStatsCard(pct, storageSub),
-                      const SizedBox(height: 14),
-                      _buildProBanner(),
-                    ],
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 240),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                transitionBuilder: (child, anim) => FadeTransition(
+                  opacity: anim,
+                  child: SlideTransition(
+                    position: Tween<Offset>(
+                      begin: const Offset(0, 0.025),
+                      end: Offset.zero,
+                    ).animate(anim),
+                    child: child,
                   ),
-                _DashboardTab.presets => _buildPresetsTab(),
-                _DashboardTab.projects => _buildProjectsTab(),
-                _DashboardTab.more => _buildMoreTab(),
-              },
+                ),
+                child: switch (_activeTab) {
+                  _DashboardTab.home => ListView(
+                      key: const ValueKey('tab_home'),
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+                      children: [
+                        _buildHeroBanner(),
+                        const SizedBox(height: 14),
+                        _buildFeatureGrid(),
+                        const SizedBox(height: 14),
+                        _buildQuickToolsCard(),
+                        const SizedBox(height: 14),
+                        _buildStorageStatsCard(pct, storageSub),
+                        const SizedBox(height: 14),
+                        _buildProBanner(),
+                      ],
+                    ),
+                  _DashboardTab.presets => KeyedSubtree(
+                      key: const ValueKey('tab_presets'),
+                      child: _buildPresetsTab(),
+                    ),
+                  _DashboardTab.projects => KeyedSubtree(
+                      key: const ValueKey('tab_projects'),
+                      child: _buildProjectsTab(),
+                    ),
+                  _DashboardTab.more => KeyedSubtree(
+                      key: const ValueKey('tab_more'),
+                      child: _buildMoreTab(),
+                    ),
+                },
+              ),
             ),
           ],
         ),
@@ -471,61 +496,72 @@ class _LumoraHomeDashboardState extends State<LumoraHomeDashboard> {
       ),
       itemBuilder: (context, i) {
         final item = cards[i];
-        return Material(
-          color: LumoraTokens.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: () {
-              HapticFeedback.selectionClick();
-              item.$4();
-            },
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  SizedBox(height: 42, child: Center(child: item.$3)),
-                  const SizedBox(height: 8),
-                  Text(
-                    item.$1,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontFamily: LumoraTokens.fontFamily,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      color: LumoraTokens.pureWhite,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Flexible(
-                        child: Text(
-                          item.$2,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontFamily: LumoraTokens.fontFamily,
-                            fontSize: 9.5,
-                            color: LumoraTokens.secondaryText,
-                          ),
-                        ),
-                      ),
-                      const Icon(
-                        Icons.chevron_right_rounded,
-                        size: 12,
-                        color: LumoraTokens.secondaryText,
-                      ),
-                    ],
-                  ),
+        return _SpringPressCard(
+          onTap: () {
+            HapticFeedback.selectionClick();
+            item.$4();
+          },
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color(0xFF1A202D),
+                  LumoraTokens.surface,
                 ],
               ),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: Colors.white.withValues(alpha: 0.09)),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.35),
+                  blurRadius: 12,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                SizedBox(height: 42, child: Center(child: item.$3)),
+                const SizedBox(height: 8),
+                Text(
+                  item.$1,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontFamily: LumoraTokens.fontFamily,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: LumoraTokens.pureWhite,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        item.$2,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontFamily: LumoraTokens.fontFamily,
+                          fontSize: 9.5,
+                          color: LumoraTokens.secondaryText,
+                        ),
+                      ),
+                    ),
+                    const Icon(
+                      Icons.chevron_right_rounded,
+                      size: 12,
+                      color: LumoraTokens.secondaryText,
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
         );
@@ -887,9 +923,9 @@ class _LumoraHomeDashboardState extends State<LumoraHomeDashboard> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    widget.isPro ? 'Pro Studio Unlocked' : 'Unlock Pro Features',
-                    style: const TextStyle(
+                  const Text(
+                    'All Studio Tools Unlocked',
+                    style: TextStyle(
                       fontFamily: LumoraTokens.fontFamily,
                       fontSize: 13.5,
                       fontWeight: FontWeight.w700,
@@ -897,7 +933,7 @@ class _LumoraHomeDashboardState extends State<LumoraHomeDashboard> {
                     ),
                   ),
                   const Text(
-                    'Get the full power of LUMORA',
+                    '100% Free • 3D LUTs, RAW & Pro Controls',
                     style: TextStyle(
                       fontFamily: LumoraTokens.fontFamily,
                       fontSize: 11,
@@ -913,20 +949,20 @@ class _LumoraHomeDashboardState extends State<LumoraHomeDashboard> {
                 gradient: LumoraTokens.goldGradient,
                 borderRadius: BorderRadius.circular(20),
               ),
-              child: Row(
+              child: const Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    widget.isPro ? 'Manage' : 'Go Pro',
-                    style: const TextStyle(
+                    'Open',
+                    style: TextStyle(
                       fontFamily: LumoraTokens.fontFamily,
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
                       color: LumoraTokens.obsidianBlack,
                     ),
                   ),
-                  const SizedBox(width: 4),
-                  const Icon(
+                  SizedBox(width: 4),
+                  Icon(
                     Icons.arrow_forward_rounded,
                     size: 14,
                     color: LumoraTokens.obsidianBlack,
@@ -1189,8 +1225,10 @@ class _LumoraHomeDashboardState extends State<LumoraHomeDashboard> {
             ),
             itemBuilder: (context, i) {
               final item = items[i];
-              final isImg = !item.isVideo && !item.path.endsWith('.dng');
-              final file = isImg ? File(item.path) : null;
+              final thumbPath = item.isVideo ? item.thumbnailPath : item.path;
+              final isImg = thumbPath != null && !thumbPath.endsWith('.dng');
+              final file = isImg ? File(thumbPath) : null;
+              final hasImg = file != null && file.existsSync();
               return GestureDetector(
                 onTap: widget.onOpenGallery,
                 child: Container(
@@ -1200,23 +1238,37 @@ class _LumoraHomeDashboardState extends State<LumoraHomeDashboard> {
                     border: Border.all(
                       color: Colors.white.withValues(alpha: 0.10),
                     ),
-                    image: (file != null && file.existsSync())
+                    image: hasImg
                         ? DecorationImage(
                             image: FileImage(file),
                             fit: BoxFit.cover,
                           )
                         : null,
                   ),
-                  child: (file != null && file.existsSync())
-                      ? null
-                      : Center(
-                          child: Icon(
-                            item.isVideo
-                                ? Icons.videocam_rounded
-                                : Icons.raw_on_rounded,
-                            color: LumoraTokens.champagneGold,
+                  child: item.isVideo
+                      ? Center(
+                          child: Container(
+                            width: 32,
+                            height: 32,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: Colors.black.withValues(alpha: 0.58),
+                            ),
+                            child: const Icon(
+                              Icons.play_arrow_rounded,
+                              color: Colors.white,
+                              size: 20,
+                            ),
                           ),
-                        ),
+                        )
+                      : (hasImg
+                          ? null
+                          : const Center(
+                              child: Icon(
+                                Icons.raw_on_rounded,
+                                color: LumoraTokens.champagneGold,
+                              ),
+                            )),
                 ),
               );
             },
@@ -1428,19 +1480,36 @@ class _NavItem extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: SizedBox(
-        width: 60,
+        width: 64,
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, color: color, size: 22),
+            AnimatedScale(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              scale: active ? 1.12 : 1.0,
+              child: Icon(icon, color: color, size: 22),
+            ),
             const SizedBox(height: 3),
-            Text(
-              label,
+            AnimatedDefaultTextStyle(
+              duration: const Duration(milliseconds: 180),
               style: TextStyle(
                 fontFamily: LumoraTokens.fontFamily,
                 fontSize: 10.5,
                 fontWeight: active ? FontWeight.w700 : FontWeight.w500,
                 color: color,
+              ),
+              child: Text(label),
+            ),
+            const SizedBox(height: 3),
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              width: active ? 18 : 0,
+              height: 2.2,
+              decoration: BoxDecoration(
+                color: LumoraTokens.champagneGold,
+                borderRadius: BorderRadius.circular(2),
               ),
             ),
           ],
@@ -1646,6 +1715,41 @@ class _ColorGradingGridIcon extends StatelessWidget {
           border: Border.all(color: Colors.white.withValues(alpha: 0.25)),
         ),
       );
+}
+
+class _SpringPressCard extends StatefulWidget {
+  const _SpringPressCard({
+    required this.onTap,
+    required this.child,
+  });
+
+  final VoidCallback onTap;
+  final Widget child;
+
+  @override
+  State<_SpringPressCard> createState() => _SpringPressCardState();
+}
+
+class _SpringPressCardState extends State<_SpringPressCard> {
+  bool _down = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTapDown: (_) => setState(() => _down = true),
+      onTapUp: (_) {
+        setState(() => _down = false);
+        widget.onTap();
+      },
+      onTapCancel: () => setState(() => _down = false),
+      child: AnimatedScale(
+        duration: const Duration(milliseconds: 140),
+        curve: Curves.easeOutCubic,
+        scale: _down ? 0.95 : 1.0,
+        child: widget.child,
+      ),
+    );
+  }
 }
 
 class _TimerGridIcon extends StatelessWidget {

@@ -237,4 +237,39 @@ Java_com_example_lumora_camera_LumoraNativeBridge_nativeComputeLumaHistogram(
   return result;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_example_lumora_camera_LumoraNativeBridge_nativeFuseBurstRgba8(
+    JNIEnv* env, jobject /* thiz */, jobjectArray frames_arr,
+    jbyteArray dst_rgba, jint width, jint height, jboolean hdr_mode) {
+  if (!frames_arr || !dst_rgba) return JNI_FALSE;
+  const jsize count = env->GetArrayLength(frames_arr);
+  if (count <= 0) return JNI_FALSE;
+
+  std::vector<jbyteArray> j_arrays(static_cast<size_t>(count));
+  std::vector<jbyte*> j_ptrs(static_cast<size_t>(count));
+  std::vector<const uint8_t*> c_ptrs(static_cast<size_t>(count));
+
+  for (jsize i = 0; i < count; ++i) {
+    jbyteArray arr =
+        static_cast<jbyteArray>(env->GetObjectArrayElement(frames_arr, i));
+    if (!arr) return JNI_FALSE;
+    j_arrays[i] = arr;
+    j_ptrs[i] = env->GetByteArrayElements(arr, nullptr);
+    c_ptrs[i] = reinterpret_cast<const uint8_t*>(j_ptrs[i]);
+  }
+
+  jbyte* dst_ptr = env->GetByteArrayElements(dst_rgba, nullptr);
+  const int ok = lumora_fuse_burst_rgba8(
+      c_ptrs.data(), static_cast<int>(count),
+      reinterpret_cast<uint8_t*>(dst_ptr), width, height,
+      hdr_mode == JNI_TRUE ? 1 : 0);
+
+  env->ReleaseByteArrayElements(dst_rgba, dst_ptr, 0);
+  for (jsize i = 0; i < count; ++i) {
+    env->ReleaseByteArrayElements(j_arrays[i], j_ptrs[i], JNI_ABORT);
+    env->DeleteLocalRef(j_arrays[i]);
+  }
+  return ok == 1 ? JNI_TRUE : JNI_FALSE;
+}
+
 }  // extern "C"

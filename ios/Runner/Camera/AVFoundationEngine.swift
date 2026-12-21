@@ -113,6 +113,7 @@ final class AVFoundationEngine: NSObject {
       }
 
       let photoOut = AVCapturePhotoOutput()
+      photoOut.isHighResolutionCaptureEnabled = true
       if session.canAddOutput(photoOut) {
         session.addOutput(photoOut)
         if let photoConn = photoOut.connection(with: .video),
@@ -209,6 +210,66 @@ final class AVFoundationEngine: NSObject {
     renderer?.updateLut(cubeText: cubeText, intensity: intensity)
   }
 
+  func setAssists(focusPeaking: Bool, zebras: Bool, falseColor: Bool, histogram: Bool) {
+    renderer?.setAssists(
+      focusPeaking: focusPeaking,
+      zebras: zebras,
+      falseColor: falseColor,
+      histogram: histogram
+    )
+  }
+
+  func setPortraitBokeh(_ enabled: Bool) {
+    renderer?.setPortraitBokeh(enabled)
+  }
+
+  func setFrameAspect(_ aspect: Float) {
+    renderer?.setFrameAspect(aspect)
+  }
+
+  func setExposureEv(_ ev: Float) {
+    sessionQueue.async { [weak self] in
+      guard let device = self?.activeDevice else { return }
+      let clamped = max(device.minExposureTargetBias, min(device.maxExposureTargetBias, ev))
+      try? device.lockForConfiguration()
+      device.setExposureTargetBias(clamped, completionHandler: nil)
+      device.unlockForConfiguration()
+    }
+  }
+
+  func setAeLock(_ locked: Bool) {
+    sessionQueue.async { [weak self] in
+      guard let device = self?.activeDevice else { return }
+      try? device.lockForConfiguration()
+      if locked, device.isExposureModeSupported(.locked) {
+        device.exposureMode = .locked
+      } else if !locked, device.isExposureModeSupported(.continuousAutoExposure) {
+        device.exposureMode = .continuousAutoExposure
+      }
+      device.unlockForConfiguration()
+    }
+  }
+
+  func setStabilization(_ enabled: Bool) {
+    sessionQueue.async { [weak self] in
+      guard let self = self,
+            let device = self.activeDevice,
+            let conn = self.videoOutput?.connection(with: .video),
+            conn.isVideoStabilizationSupported else { return }
+      if enabled && device.activeFormat.isVideoStabilizationModeSupported(.standard) {
+        conn.preferredVideoStabilizationMode = .standard
+      } else {
+        conn.preferredVideoStabilizationMode = .off
+      }
+    }
+  }
+
+  func setRecordingMuted(_ muted: Bool) {
+    sessionQueue.async { [weak self] in
+      self?.videoRecorder?.setMuted(muted)
+    }
+  }
+
   func setFlashMode(_ mode: String) {
     sessionQueue.async { [weak self] in
       guard let device = self?.activeDevice, device.hasTorch else { return }
@@ -225,7 +286,7 @@ final class AVFoundationEngine: NSObject {
   func setZoom(_ zoom: Double) {
     sessionQueue.async { [weak self] in
       guard let device = self?.activeDevice else { return }
-      let maxZoom = min(device.activeFormat.videoMaxZoomFactor, 8.0)
+      let maxZoom = min(device.activeFormat.videoMaxZoomFactor, 50.0)
       let clamped = max(1.0, min(maxZoom, CGFloat(zoom)))
       try? device.lockForConfiguration()
       device.videoZoomFactor = clamped
@@ -272,12 +333,25 @@ final class AVFoundationEngine: NSObject {
         settings = AVCapturePhotoSettings(rawPixelFormatType: rawFormat)
       } else {
         settings = AVCapturePhotoSettings()
+        settings.isHighResolutionPhotoEnabled = photoOut.isHighResolutionCaptureEnabled
+      }
+      if let device = self.activeDevice, device.hasFlash {
+        if let rawFlash = AVCaptureDevice.FlashMode(rawValue: 0), photoOut.supportedFlashModes.contains(rawFlash) {
+          switch device.torchMode {
+          case .on:
+            if photoOut.supportedFlashModes.contains(.on) { settings.flashMode = .on }
+          case .auto:
+            if photoOut.supportedFlashModes.contains(.auto) { settings.flashMode = .auto }
+          default:
+            if photoOut.supportedFlashModes.contains(.off) { settings.flashMode = .off }
+          }
+        }
       }
       photoOut.capturePhoto(with: settings, delegate: self)
     }
   }
 
-  func startRecording(bitrate: Int = 16_000_000, completion: @escaping (Result<Void, Error>) -> Void) {
+  func startRecording(fps: Int = 30, bitrate: Int = 16_000_000, muted: Bool = false, completion: @escaping (Result<Void, Error>) -> Void) {
     sessionQueue.async { [weak self] in
       guard let self = self, self.captureSession != nil else {
         DispatchQueue.main.async {
@@ -293,9 +367,21 @@ final class AVFoundationEngine: NSObject {
         DispatchQueue.main.async { completion(.success(())) }
         return
       }
+      if let device = self.activeDevice {
+        let targetFps = Double(fps)
+        let supported = device.activeFormat.videoSupportedFrameRateRanges.contains {
+          $0.minFrameRate <= targetFps && targetFps <= $0.maxFrameRate
+        }
+        if supported {
+          try? device.lockForConfiguration()
+          device.activeVideoMinFrameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
+          device.activeVideoMaxFrameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
+          device.unlockForConfiguration()
+        }
+      }
       do {
         let recorder = VideoRecorder()
-        try recorder.start(width: self.activeWidth, height: self.activeHeight, bitrate: bitrate)
+        try recorder.start(width: self.activeWidth, height: self.activeHeight, bitrate: bitrate, muted: muted)
         self.videoRecorder = recorder
         DispatchQueue.main.async { completion(.success(())) }
       } catch {
