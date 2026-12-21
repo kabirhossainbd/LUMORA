@@ -46,22 +46,12 @@ class _LumoraFiltersScreenState extends State<LumoraFiltersScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  for (final cat in _categories)
-                    Padding(
-                      padding: const EdgeInsets.only(right: LumoraTokens.sm),
-                      child: ChoiceChip(
-                        label: Text(cat),
-                        selected: _selectedCategory == cat,
-                        onSelected: (_) =>
-                            setState(() => _selectedCategory = cat),
-                      ),
-                    ),
-                ],
-              ),
+            LumoraAnimatedTab<String>(
+              items: [
+                for (final cat in _categories) (cat, cat),
+              ],
+              selectedValue: _selectedCategory,
+              onChanged: (cat) => setState(() => _selectedCategory = cat),
             ),
             const SizedBox(height: LumoraTokens.lg),
             Expanded(
@@ -76,13 +66,16 @@ class _LumoraFiltersScreenState extends State<LumoraFiltersScreen> {
                 itemBuilder: (ctx, i) {
                   final preset = lumoraLutPresets[i];
                   final selected = _selectedIndex == i;
-                  return InkWell(
+                  return LumoraHapticControl(
                     onTap: () => setState(() => _selectedIndex = i),
-                    borderRadius: BorderRadius.circular(LumoraTokens.radiusLg),
-                    child: Container(
+                    child: AnimatedContainer(
+                      duration: LumoraTokens.durationNormal,
+                      curve: LumoraTokens.curveSnappy,
                       padding: const EdgeInsets.all(LumoraTokens.md),
                       decoration: BoxDecoration(
-                        color: LumoraTokens.graphite,
+                        color: selected
+                            ? LumoraTokens.elevatedSurface
+                            : LumoraTokens.graphite,
                         borderRadius: BorderRadius.circular(LumoraTokens.radiusLg),
                         border: Border.all(
                           color: selected
@@ -90,6 +83,7 @@ class _LumoraFiltersScreenState extends State<LumoraFiltersScreen> {
                               : LumoraTokens.border,
                           width: selected ? 1.8 : 1.0,
                         ),
+                        boxShadow: selected ? LumoraTokens.goldGlow : null,
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -138,7 +132,7 @@ class _LumoraFiltersScreenState extends State<LumoraFiltersScreen> {
             const SizedBox(height: LumoraTokens.md),
             SizedBox(
               width: double.infinity,
-              child: LumoraButton(
+              child: LumoraPremiumButton(
                 label: 'Apply Filter',
                 icon: Icons.check,
                 onPressed: () {

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../commercial/entitlement_service.dart';
 import '../../core/components/lumora_components.dart';
+import '../../core/design/lumora_icons.dart';
 import '../../core/design/lumora_tokens.dart';
 
 class LumoraPremiumScreen extends StatefulWidget {
@@ -88,9 +89,9 @@ class _LumoraPremiumScreenState extends State<LumoraPremiumScreen> {
             const Spacer(),
             SizedBox(
               width: double.infinity,
-              child: LumoraButton(
+              child: LumoraPremiumButton(
                 label: _isPro ? 'Pro Studio Active' : 'Activate Pro Studio',
-                icon: _isPro ? Icons.verified : Icons.workspace_premium,
+                icon: _isPro ? LumoraIcons.verified : LumoraIcons.crown,
                 onPressed: () {
                   final next =
                       _isPro ? LumoraTier.free : LumoraTier.proStudio;

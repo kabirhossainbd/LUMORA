@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 
 import '../../camera/camera_contract_v1.dart';
 import '../../camera/lut_presets.dart';
+import '../../core/components/lumora_components.dart';
+import '../../core/design/lumora_tokens.dart';
 import '../lumora_theme.dart';
 
 class SessionMediaItem {
@@ -554,6 +556,7 @@ class _DarkroomGalleryEditorPage extends StatefulWidget {
 class _DarkroomGalleryEditorPageState extends State<_DarkroomGalleryEditorPage> {
   late SessionMediaItem _item = widget.initialItem;
   bool _showOriginal = false;
+  bool _splitCompare = false;
   bool _editMode = false;
   bool _processing = false;
 
@@ -695,6 +698,17 @@ class _DarkroomGalleryEditorPageState extends State<_DarkroomGalleryEditorPage> 
           style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
         ),
         actions: [
+          if (_item.originalPath != null || _previewPath != null)
+            IconButton(
+              onPressed: () => setState(() => _splitCompare = !_splitCompare),
+              icon: Icon(
+                Icons.compare_rounded,
+                color: _splitCompare
+                    ? LumoraTokens.champagneGold
+                    : LumoraTokens.titaniumSilver,
+              ),
+              tooltip: 'Split Compare',
+            ),
           if (_item.originalPath != null)
             TextButton(
               onPressed: () => setState(() => _showOriginal = !_showOriginal),
@@ -724,11 +738,28 @@ class _DarkroomGalleryEditorPageState extends State<_DarkroomGalleryEditorPage> 
                           onLongPressEnd: (_) =>
                               setState(() => _showOriginal = false),
                           child: RepaintBoundary(
-                            child: Image.file(
-                              file,
-                              fit: BoxFit.contain,
-                              gaplessPlayback: true,
-                            ),
+                            child: (_splitCompare &&
+                                    (_item.originalPath != null ||
+                                        _previewPath != null) &&
+                                    File(_item.originalPath ?? _item.path)
+                                        .existsSync())
+                                ? LumoraBeforeAfterSlider(
+                                    before: Image.file(
+                                      File(_item.originalPath ?? _item.path),
+                                      fit: BoxFit.contain,
+                                      gaplessPlayback: true,
+                                    ),
+                                    after: Image.file(
+                                      file,
+                                      fit: BoxFit.contain,
+                                      gaplessPlayback: true,
+                                    ),
+                                  )
+                                : Image.file(
+                                    file,
+                                    fit: BoxFit.contain,
+                                    gaplessPlayback: true,
+                                  ),
                           ),
                         )
                       : Padding(
@@ -829,17 +860,18 @@ class _DarkroomGalleryEditorPageState extends State<_DarkroomGalleryEditorPage> 
             ),
           ),
           const SizedBox(height: 8),
-          _EditSlider(
+          LumoraPremiumSlider(
             label: 'Exposure',
             min: -2.0,
             max: 2.0,
             value: _exposureEv,
+            formatValue: (v) => '${v >= 0 ? '+' : ''}${v.toStringAsFixed(1)}',
             onChanged: (v) {
               setState(() => _exposureEv = v);
               _scheduleNativePreview();
             },
           ),
-          _EditSlider(
+          LumoraPremiumSlider(
             label: 'Contrast',
             min: -0.5,
             max: 0.8,
@@ -849,7 +881,7 @@ class _DarkroomGalleryEditorPageState extends State<_DarkroomGalleryEditorPage> 
               _scheduleNativePreview();
             },
           ),
-          _EditSlider(
+          LumoraPremiumSlider(
             label: 'Shadows',
             min: -0.5,
             max: 0.8,
@@ -859,17 +891,18 @@ class _DarkroomGalleryEditorPageState extends State<_DarkroomGalleryEditorPage> 
               _scheduleNativePreview();
             },
           ),
-          _EditSlider(
+          LumoraPremiumSlider(
             label: 'Temp K',
             min: 2800.0,
             max: 8500.0,
             value: _wbKelvin,
+            formatValue: (v) => '${v.round()}K',
             onChanged: (v) {
               setState(() => _wbKelvin = v);
               _scheduleNativePreview();
             },
           ),
-          _EditSlider(
+          LumoraPremiumSlider(
             label: 'Tint',
             min: -0.5,
             max: 0.5,
@@ -879,7 +912,7 @@ class _DarkroomGalleryEditorPageState extends State<_DarkroomGalleryEditorPage> 
               _scheduleNativePreview();
             },
           ),
-          _EditSlider(
+          LumoraPremiumSlider(
             label: 'Denoise',
             min: 0.0,
             max: 1.0,
@@ -903,25 +936,20 @@ class _DarkroomGalleryEditorPageState extends State<_DarkroomGalleryEditorPage> 
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: OutlinedButton.icon(
+                child: LumoraPremiumButton(
+                  label: 'Reset',
+                  icon: Icons.refresh,
+                  isPrimary: false,
                   onPressed: _resetEdits,
-                  icon: const Icon(Icons.refresh, size: 18),
-                  label: const Text('Reset'),
                 ),
               ),
               const SizedBox(width: 12),
               Expanded(
-                child: FilledButton.icon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: LumoraColors.accentBlue,
-                    foregroundColor: LumoraColors.textPrimary,
-                  ),
+                child: LumoraPremiumButton(
+                  label: 'Save',
+                  icon: Icons.check,
+                  isLoading: _processing,
                   onPressed: _processing ? null : _applyAndSave,
-                  icon: const Icon(Icons.check, size: 18),
-                  label: const Text(
-                    'Save',
-                    style: TextStyle(fontWeight: FontWeight.w700),
-                  ),
                 ),
               ),
             ],
@@ -969,59 +997,6 @@ class _BottomAction extends StatelessWidget {
   }
 }
 
-class _EditSlider extends StatelessWidget {
-  const _EditSlider({
-    required this.label,
-    required this.min,
-    required this.max,
-    required this.value,
-    required this.onChanged,
-  });
-
-  final String label;
-  final double min;
-  final double max;
-  final double value;
-  final ValueChanged<double> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        SizedBox(
-          width: 68,
-          child: Text(
-            label,
-            style: const TextStyle(
-              fontSize: 12,
-              color: LumoraColors.textSecondary,
-            ),
-          ),
-        ),
-        Expanded(
-          child: Slider(
-            min: min,
-            max: max,
-            value: value.clamp(min, max),
-            onChanged: onChanged,
-          ),
-        ),
-        SizedBox(
-          width: 40,
-          child: Text(
-            value.toStringAsFixed(2),
-            textAlign: TextAlign.end,
-            style: const TextStyle(
-              fontSize: 11,
-              color: LumoraColors.gold,
-              fontFeatures: [FontFeature.tabularFigures()],
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
 
 class _HistogramPainter extends CustomPainter {
   _HistogramPainter(this.bins);

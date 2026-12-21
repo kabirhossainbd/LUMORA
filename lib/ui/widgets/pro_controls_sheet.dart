@@ -185,7 +185,7 @@ Future<void> showProControlsSheet(
               if (supportsFocus)
                 _ControlSliderRow(
                   icon: Icons.change_history,
-                  iconColor: const Color(0xFFBF5AF2),
+                  iconColor: LumoraColors.accentBlue,
                   label: 'Manual Focus',
                   minLabel: '0.0',
                   maxLabel: maxFocus.toStringAsFixed(1),

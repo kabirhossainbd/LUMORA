@@ -1,17 +1,18 @@
 import 'package:flutter/material.dart';
 
+import '../../core/design/lumora_icons.dart';
 import '../../core/design/lumora_tokens.dart';
 
 enum LumoraCameraMode {
-  photo('Photo', 'High-res capture', Icons.photo_camera_outlined, true),
-  pro('Pro', 'Manual sensor control', Icons.tune_rounded, true),
-  video('Video', 'Hardware-encoded MP4', Icons.videocam_outlined, true),
-  portrait('Portrait', 'Live GPU bokeh blur', Icons.portrait_outlined, true),
-  night('Night', 'Low-light + C++ denoise', Icons.nightlight_round, true),
-  slowMo('Slow Motion', '60fps high-speed MP4', Icons.slow_motion_video, true),
-  macro('Macro', 'Close-focus lens lock', Icons.filter_vintage_outlined, true),
-  timeLapse('Time Lapse', 'Interval capture', Icons.timelapse, false),
-  panorama('Panorama', 'Wide stitch capture', Icons.panorama_outlined, false);
+  photo('Photo', 'High-res capture', LumoraIcons.camera, true),
+  pro('Pro', 'Manual sensor control', LumoraIcons.tune, true),
+  video('Video', 'Hardware-encoded MP4', LumoraIcons.video, true),
+  portrait('Portrait', 'Live GPU bokeh blur', LumoraIcons.portrait, true),
+  night('Night', 'Low-light + C++ denoise', LumoraIcons.night, true),
+  slowMo('Slow Motion', '60fps high-speed MP4', LumoraIcons.slowMo, true),
+  macro('Macro', 'Close-focus lens lock', LumoraIcons.macro, true),
+  timeLapse('Time Lapse', 'Interval capture', LumoraIcons.timeLapse, false),
+  panorama('Panorama', 'Wide stitch capture', LumoraIcons.panorama, false);
 
   const LumoraCameraMode(
     this.label,
@@ -129,7 +130,7 @@ class _ModeGridContent extends StatelessWidget {
               const Text('Select Mode', style: LumoraTokens.titleMedium),
               IconButton(
                 onPressed: () => Navigator.of(context).pop(),
-                icon: const Icon(Icons.close),
+                icon: const Icon(LumoraIcons.close),
               ),
             ],
           ),

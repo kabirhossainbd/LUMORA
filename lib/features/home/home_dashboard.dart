@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../camera/lut_presets.dart';
+import '../../core/design/lumora_icons.dart';
 import '../../core/design/lumora_tokens.dart';
 import '../../ui/widgets/media_sheet.dart';
 import '../camera/mode_selector_sheet.dart';
@@ -109,7 +110,7 @@ class _LumoraHomeDashboardState extends State<LumoraHomeDashboard> {
                       ),
                     ),
                     child: const Icon(
-                      Icons.camera_alt_outlined,
+                      LumoraIcons.camera,
                       color: LumoraTokens.champagneGold,
                       size: 20,
                     ),
@@ -132,9 +133,11 @@ class _LumoraHomeDashboardState extends State<LumoraHomeDashboard> {
                         ),
                         Text(
                           'Capture. Create. Inspire.',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontFamily: LumoraTokens.fontFamily,
-                            fontSize: 11,
+                            fontSize: 10.5,
                             color: LumoraTokens.secondaryText,
                           ),
                         ),
@@ -448,31 +451,31 @@ class _LumoraHomeDashboardState extends State<LumoraHomeDashboard> {
     final cards = [
       (
         'Camera',
-        'Pro Mode & More',
+        'Pro & Manual',
         const _LensGridIcon(),
         () => widget.onOpenMode(LumoraCameraMode.pro),
       ),
       (
         'Video',
-        'Cinematic Recording',
+        '4K & Pro Video',
         const _VideoGridIcon(),
         () => widget.onOpenMode(LumoraCameraMode.video),
       ),
       (
         'Gallery',
-        'Your Memories',
+        'Your Captures',
         const _GalleryGridIcon(),
         widget.onOpenGallery,
       ),
       (
         'Photo Editor',
-        'Professional Tools',
+        'C++ Darkroom',
         const _EditorGridIcon(),
         widget.onOpenGallery,
       ),
       (
-        'Color Grading',
-        'Film Look & LUT',
+        'LUT Grading',
+        'Film & 3D LUT',
         const _ColorGradingGridIcon(),
         widget.onOpenFilters,
       ),
@@ -573,38 +576,38 @@ class _LumoraHomeDashboardState extends State<LumoraHomeDashboard> {
     final tools = [
       (
         'HDR',
-        Icons.wb_sunny_rounded,
+        LumoraIcons.hdr,
         LumoraTokens.champagneGold,
         () => widget.onOpenMode(LumoraCameraMode.photo),
       ),
       (
         'Panorama',
-        Icons.landscape_rounded,
-        const Color(0xFF60A5FA),
+        LumoraIcons.panorama,
+        LumoraTokens.titaniumSilver,
         widget.onOpenModeSheet,
       ),
       (
         'Night',
-        Icons.nightlight_round,
-        const Color(0xFFFBBF24),
+        LumoraIcons.night,
+        LumoraTokens.champagneGoldLight,
         () => widget.onOpenMode(LumoraCameraMode.night),
       ),
       (
         'Macro',
-        Icons.local_florist_rounded,
-        const Color(0xFFFACC15),
+        LumoraIcons.macro,
+        LumoraTokens.electricViolet,
         () => widget.onOpenMode(LumoraCameraMode.macro),
       ),
       (
         'Slow-Mo',
-        Icons.fast_forward_rounded,
+        LumoraIcons.slowMo,
         LumoraTokens.champagneGold,
         () => widget.onOpenMode(LumoraCameraMode.slowMo),
       ),
       (
         'Portrait',
-        Icons.portrait_rounded,
-        const Color(0xFF34D399),
+        LumoraIcons.portrait,
+        LumoraTokens.titaniumSilver,
         () => widget.onOpenMode(LumoraCameraMode.portrait),
       ),
     ];
@@ -614,7 +617,7 @@ class _LumoraHomeDashboardState extends State<LumoraHomeDashboard> {
       decoration: BoxDecoration(
         color: LumoraTokens.surface,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+        border: Border.all(color: LumoraTokens.border),
       ),
       child: Column(
         children: [
@@ -1637,17 +1640,13 @@ class _GalleryGridIcon extends StatelessWidget {
       height: 36,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(10),
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFF60A5FA), Color(0xFF3B82F6)],
-        ),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.35)),
+        color: LumoraTokens.elevatedSurface,
+        border: Border.all(color: LumoraTokens.goldBorder),
       ),
       child: const Icon(
-        Icons.photo_outlined,
-        color: Colors.white,
-        size: 22,
+        LumoraIcons.gallery,
+        color: LumoraTokens.champagneGold,
+        size: 20,
       ),
     );
   }

@@ -123,20 +123,22 @@ class _LumoraZoomArcWheelState extends State<LumoraZoomArcWheel>
           builder: (context, norm, _) {
             final z = _normToZoom(norm);
             final focalMm = (widget.baseFocalMm * z).round();
-            return Text(
-              '${focalMm}mm  •  ${z.toStringAsFixed(1)}x',
-              style: TextStyle(
-                fontFamily: LumoraTokens.fontFamily,
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
-                color: LumoraTokens.champagneGold,
-                fontFeatures: const [FontFeature.tabularFigures()],
-                shadows: [
-                  Shadow(
-                    color: Colors.black.withValues(alpha: 0.75),
-                    blurRadius: 6,
-                  ),
-                ],
+            return Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+              decoration: BoxDecoration(
+                color: LumoraTokens.glassDark,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: LumoraTokens.glassBorder),
+              ),
+              child: Text(
+                '${focalMm}mm  •  ${z.toStringAsFixed(1)}x',
+                style: const TextStyle(
+                  fontFamily: LumoraTokens.fontFamily,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: LumoraTokens.champagneGold,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
               ),
             );
           },

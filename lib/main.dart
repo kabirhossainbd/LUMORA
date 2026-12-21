@@ -7,6 +7,9 @@ import 'package:flutter/services.dart';
 import 'camera/camera_contract_v1.dart';
 import 'camera/lut_presets.dart';
 import 'commercial/entitlement_service.dart';
+import 'core/components/lumora_components.dart';
+import 'core/design/lumora_icons.dart';
+import 'core/design/lumora_tokens.dart';
 import 'features/camera/mode_selector_sheet.dart';
 import 'features/camera/widgets/camera_hud_widgets.dart';
 import 'features/filters/filters_screen.dart';
@@ -102,7 +105,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
   double _lutIntensity = 1.0;
   int _timerSeconds = 0;
   int _countdownRemaining = 0;
-  int _recordingSeconds = 0;
+  bool _cleanHudMode = false;
   Timer? _countdownTimer;
   Timer? _recordingTicker;
 
@@ -135,6 +138,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
       ValueNotifier<List<double>>(const []);
   final ValueNotifier<double> _audioLevelNotifier = ValueNotifier<double>(0.0);
   final ValueNotifier<double> _zoomNotifier = ValueNotifier<double>(1.0);
+  final ValueNotifier<int> _recordingSecondsNotifier = ValueNotifier<int>(0);
 
   ThermalTelemetry _thermal = const ThermalTelemetry(
     level: 'nominal',
@@ -308,6 +312,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
     _histogramNotifier.dispose();
     _audioLevelNotifier.dispose();
     _zoomNotifier.dispose();
+    _recordingSecondsNotifier.dispose();
     widget.cameraClient.stopPreview();
     super.dispose();
   }
@@ -719,9 +724,9 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
         setState(() {
           _isRecording = false;
           _isRecordingPaused = false;
-          _recordingSeconds = 0;
           _sessionMedia.insert(0, item);
         });
+        _recordingSecondsNotifier.value = 0;
         if (video.path.isNotEmpty) {
           unawaited(
             widget.cameraClient
@@ -756,20 +761,20 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
         setState(() {
           _isRecording = true;
           _isRecordingPaused = false;
-          _recordingSeconds = 0;
         });
+        _recordingSecondsNotifier.value = 0;
         _recordingTicker = Timer.periodic(const Duration(seconds: 1), (_) {
           if (!mounted || _isRecordingPaused) return;
-          setState(() => _recordingSeconds += 1);
+          _recordingSecondsNotifier.value += 1;
         });
       }
     } on PlatformException catch (e) {
       _recordingTicker?.cancel();
       if (!mounted) return;
+      _recordingSecondsNotifier.value = 0;
       setState(() {
         _isRecording = false;
         _isRecordingPaused = false;
-        _recordingSeconds = 0;
       });
       _showToast('Recording error: ${e.message}');
     }
@@ -1061,10 +1066,12 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
     );
   }
 
-  String _formatRecordingTime(int seconds) {
-    final mins = (seconds ~/ 60).toString().padLeft(2, '0');
-    final secs = (seconds % 60).toString().padLeft(2, '0');
-    return '00:$mins:$secs';
+  String _formatShutterShort(double ns) {
+    if (ns <= 0) return 'AUTO';
+    final sec = ns / 1e9;
+    if (sec >= 1.0) return '${sec.toStringAsFixed(1)}s';
+    final denom = (1.0 / sec).round().clamp(1, 8000);
+    return '1/$denom';
   }
 
   @override
@@ -1284,10 +1291,10 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
         ? LumoraColors.crimson
         : LumoraColors.emerald;
 
-    const compactConstraints = BoxConstraints.tightFor(width: 34, height: 34);
+    const compactConstraints = BoxConstraints.tightFor(width: 30, height: 32);
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
       child: Row(
         children: [
           IconButton(
@@ -1295,8 +1302,8 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
             padding: EdgeInsets.zero,
             onPressed: _isRecording ? null : _returnToHome,
             icon: const Icon(
-              Icons.arrow_back_ios_new_rounded,
-              size: 18,
+              LumoraIcons.back,
+              size: 17,
               color: LumoraColors.textPrimary,
             ),
             tooltip: 'Home',
@@ -1305,9 +1312,9 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
             'LUMORA',
             style: TextStyle(
               fontFamily: 'Montserrat',
-              fontSize: 13.5,
+              fontSize: 12.5,
               fontWeight: FontWeight.w800,
-              letterSpacing: 2.0,
+              letterSpacing: 1.4,
               color: LumoraColors.textPrimary,
             ),
           ),
@@ -1385,7 +1392,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                         label: Text('${_timerSeconds}s'),
                         backgroundColor: LumoraColors.gold,
                         textColor: LumoraColors.obsidian,
-                        child: const Icon(Icons.timer_outlined, size: 19),
+                        child: const Icon(LumoraIcons.timer, size: 19),
                       ),
                       tooltip: 'Self-Timer',
                     ),
@@ -1417,8 +1424,26 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                     IconButton(
                       constraints: compactConstraints,
                       padding: EdgeInsets.zero,
+                      onPressed: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _cleanHudMode = !_cleanHudMode);
+                      },
+                      icon: Icon(
+                        _cleanHudMode
+                            ? LumoraIcons.cleanHudOff
+                            : LumoraIcons.cleanHud,
+                        size: 19,
+                        color: _cleanHudMode
+                            ? LumoraColors.gold
+                            : LumoraColors.textPrimary,
+                      ),
+                      tooltip: 'Clean HUD',
+                    ),
+                    IconButton(
+                      constraints: compactConstraints,
+                      padding: EdgeInsets.zero,
                       onPressed: _openSettings,
-                      icon: const Icon(Icons.settings_outlined, size: 19),
+                      icon: const Icon(LumoraIcons.settings, size: 19),
                       tooltip: 'Settings',
                     ),
                   ],
@@ -1636,24 +1661,29 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                       top: 10,
                       left: 12,
                       right: 12,
-                      child: Center(
-                        child: SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withValues(alpha: 0.48),
-                              borderRadius: BorderRadius.circular(18),
-                              border: Border.all(
-                                color: Colors.white.withValues(alpha: 0.10),
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
+                      child: AnimatedOpacity(
+                        duration: LumoraTokens.durationNormal,
+                        curve: LumoraTokens.curveStandard,
+                        opacity: _cleanHudMode ? 0.0 : 1.0,
+                        child: IgnorePointer(
+                          ignoring: _cleanHudMode,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Center(
+                                child: SingleChildScrollView(
+                                  scrollDirection: Axis.horizontal,
+                                  child: LumoraGlassPanel(
+                                    color: LumoraTokens.glassDark,
+                                    borderColor: LumoraTokens.glassBorder,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 4,
+                                    ),
+                                    radius: 18,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
                                 LumoraAssistPill(
                                   label: 'PEAK',
                                   active: _focusPeaking,
@@ -1733,6 +1763,26 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                           ),
                         ),
                       ),
+                              if (_showProWheel && !_isRecording) ...[
+                                const SizedBox(height: 6),
+                                LumoraGlassPanel(
+                                  color: LumoraTokens.glassDark,
+                                  borderColor: LumoraTokens.glassBorder,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 4,
+                                  ),
+                                  radius: 14,
+                                  child: Text(
+                                    'ISO ${_isoValue?.round() ?? 'AUTO'}  ·  ${_formatShutterShort(_shutterNs)}  ·  ${_wbKelvin.round()}K  ·  EV ${_evValue >= 0 ? '+' : ''}${_evValue.toStringAsFixed(1)}',
+                                    style: LumoraTokens.telemetryValue,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
                     ),
                     if (_showHistogram)
                       Positioned(
@@ -1766,55 +1816,18 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                     left: 0,
                     right: 0,
                     child: Center(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black87,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: LumoraColors.crimson),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(
-                              Icons.fiber_manual_record,
-                              color: LumoraColors.crimson,
-                              size: 11,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              _formatRecordingTime(_recordingSeconds),
-                              style: const TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                fontFeatures: [FontFeature.tabularFigures()],
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              _videoMuted
-                                  ? 'MUTED'
-                                  : (_isRecordingPaused
-                                      ? 'PAUSED'
-                                      : '${_mode == _CaptureMode.slowMo ? 60 : _selectedVideoFps}fps · ${_selectedVideoBitrate ~/ 1000000}M'),
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w600,
-                                color: _videoMuted
-                                    ? LumoraColors.crimson
-                                    : LumoraColors.gold,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            RepaintBoundary(
-                              child: LumoraAudioVuMeter(
-                                levelListenable: _audioLevelNotifier,
-                              ),
-                            ),
-                          ],
+                      child: RepaintBoundary(
+                        child: LumoraRecordingIndicator(
+                          secondsListenable: _recordingSecondsNotifier,
+                          specLabel: _videoMuted
+                              ? 'MUTED'
+                              : (_isRecordingPaused
+                                  ? 'PAUSED'
+                                  : '${_mode == _CaptureMode.slowMo ? 60 : _selectedVideoFps}fps · ${_selectedVideoBitrate ~/ 1000000}M'),
+                          isDangerBadge: _videoMuted,
+                          trailing: LumoraAudioVuMeter(
+                            levelListenable: _audioLevelNotifier,
+                          ),
                         ),
                       ),
                     ),
@@ -1899,16 +1912,14 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                           ),
                         ),
                       Center(
-                        child: Container(
+                        child: LumoraGlassPanel(
+                          color: LumoraTokens.glassDark,
+                          borderColor: LumoraTokens.glassBorder,
                           padding: const EdgeInsets.symmetric(
                             horizontal: 6,
                             vertical: 4,
                           ),
-                          decoration: BoxDecoration(
-                            color: Colors.black54,
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(color: LumoraColors.hairline),
-                          ),
+                          radius: 20,
                           child: ValueListenableBuilder<double>(
                             valueListenable: _zoomNotifier,
                             builder: (context, activeZoom, _) {
@@ -2094,7 +2105,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                               ),
                             ),
                           ),
-                  icon: const Icon(Icons.auto_awesome_outlined, size: 18),
+                  icon: const Icon(LumoraIcons.lut, size: 18),
                   tooltip: 'Cinematic Filters',
                 ),
               ],
