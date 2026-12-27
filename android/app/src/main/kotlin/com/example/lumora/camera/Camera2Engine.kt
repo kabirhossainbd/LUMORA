@@ -15,12 +15,15 @@ import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.DngCreator
 import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.MeteringRectangle
+import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.RggbChannelVector
+import android.hardware.camera2.params.SessionConfiguration
 import android.media.ExifInterface
 import android.media.ImageReader
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Log
 import androidx.annotation.Keep
 import androidx.core.content.ContextCompat
 import io.flutter.view.TextureRegistry
@@ -51,7 +54,21 @@ class Camera2Engine(
     private var activeCharacteristics: CameraCharacteristics? = null
     private var activeWidth = 1920
     private var activeHeight = 1080
+    private var previewInputSize = android.util.Size(1920, 1080)
+    private var previewSurface: android.view.Surface? = null
+
+    private val recordLock = Any()
     private var videoRecorder: VideoRecorder? = null
+    private var recordingStarting = false
+
+    /** File finalized by a camera interruption, handed over on the next stop request. */
+    private var interruptedRecording: Map<String, Any>? = null
+
+    /** Frame rate locked while recording, or null during normal preview. */
+    @Volatile
+    private var recordingFps: Int? = null
+    private var recordingUsesOwnSession = false
+    private var previewFpsRange: android.util.Range<Int>? = null
 
     @Volatile
     private var lastAutoExposureTimeNs: Long = 16_666_666L
@@ -158,6 +175,8 @@ class Camera2Engine(
         }
         renderer = glRenderer
         val previewSurface = glRenderer.initializeAndGetInputSurface()
+        this.previewSurface = previewSurface
+        previewInputSize = chosenSize
 
         val jpegSizes = map?.getOutputSizes(ImageFormat.JPEG)
         val previewRatio = chosenSize.width.toDouble() / chosenSize.height.toDouble()
@@ -260,7 +279,7 @@ class Camera2Engine(
                     }
 
                     override fun onDisconnected(camera: CameraDevice) {
-                        stopRecording()
+                        finishInterruptedRecording()
                         runCatching { camera.close() }
                         if (cameraDevice === camera) {
                             cameraDevice = null
@@ -268,7 +287,7 @@ class Camera2Engine(
                     }
 
                     override fun onError(camera: CameraDevice, error: Int) {
-                        stopRecording()
+                        finishInterruptedRecording()
                         runCatching { camera.close() }
                         if (cameraDevice === camera) {
                             cameraDevice = null
@@ -362,15 +381,18 @@ class Camera2Engine(
 
                 val expRange = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
                 val rawTargetExp = exposureTimeNs ?: maxOf(lastAutoExposureTimeNs, 16_666_666L)
+                // A shutter longer than one frame would lower the recorded frame rate.
+                val fpsFrameNs = recordingFps?.let { 1_000_000_000L / it }
+                val wantedExp = if (fpsFrameNs != null) minOf(rawTargetExp, fpsFrameNs) else rawTargetExp
                 val clampedExp = if (expRange != null) {
-                    rawTargetExp.coerceIn(expRange.lower, expRange.upper)
+                    wantedExp.coerceIn(expRange.lower, expRange.upper)
                 } else {
-                    rawTargetExp
+                    wantedExp
                 }
                 builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, clampedExp)
 
                 val maxFrameDur = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) ?: 100_000_000L
-                val frameDur = maxOf(clampedExp, 33_333_333L).coerceAtMost(maxFrameDur)
+                val frameDur = maxOf(clampedExp, fpsFrameNs ?: 33_333_333L).coerceAtMost(maxFrameDur)
                 builder.set(CaptureRequest.SENSOR_FRAME_DURATION, frameDur)
             }
 
@@ -599,6 +621,10 @@ class Camera2Engine(
         val reader = imageReader
         val rawReader = rawImageReader
         val chars = activeCharacteristics
+        if (recordingUsesOwnSession) {
+            onError("RECORDING", "Stop recording before taking a photo.")
+            return
+        }
         if (device == null || session == null || reader == null || chars == null) {
             onError("NOT_READY", "Camera preview is not active.")
             return
@@ -782,6 +808,10 @@ class Camera2Engine(
         val session = captureSession
         val reader = imageReader
         val chars = activeCharacteristics
+        if (recordingUsesOwnSession) {
+            onError("RECORDING", "Stop recording before taking a photo.")
+            return
+        }
         if (device == null || session == null || reader == null || chars == null) {
             onError("NOT_READY", "Camera preview is not active.")
             return
@@ -1011,41 +1041,210 @@ class Camera2Engine(
             return
         }
         val gl = renderer
-        if (gl == null) {
+        val chars = activeCharacteristics
+        if (gl == null || chars == null || captureSession == null) {
             onError("NOT_READY", "Camera preview must be active before recording.")
             return
         }
-        if (videoRecorder != null) {
-            onStarted()
-            return
+        synchronized(recordLock) {
+            if (videoRecorder != null) {
+                onStarted()
+                return
+            }
+            if (recordingStarting) {
+                onError("BUSY", "Recording is already starting.")
+                return
+            }
+            recordingStarting = true
+            interruptedRecording = null
         }
-        val portrait = activeHeight > activeWidth
-        val reqLong = maxOf(width, height)
-        val reqShort = minOf(width, height)
-        val recW = if (reqLong >= 3840) (if (portrait) 2160 else 3840) else activeWidth
-        val recH = if (reqLong >= 3840) (if (portrait) 3840 else 2160) else activeHeight
-        val safeShort = if (reqShort > 0) recH else activeHeight
+        val generation = sessionGeneration
         Thread {
-            runCatching {
-                val recorder = VideoRecorder(
-                    context,
-                    recW,
-                    safeShort,
+            var recorder: VideoRecorder? = null
+            try {
+                val plan = VideoProfiles.resolve(
+                    chars = chars,
+                    requested = android.util.Size(maxOf(width, height), minOf(width, height)),
                     fps = fps,
-                    bitrate = bitrate,
                     useHevc = useHevc,
+                    fallbackSize = previewInputSize,
+                ) ?: throw UnsupportedOperationException(
+                    "This camera cannot record ${minOf(width, height)}p at ${fps}fps " +
+                        "in ${if (useHevc) "HEVC" else "H.264"}.",
+                )
+                configureForRecording(plan, gl, generation)
+                val created = VideoRecorder(
+                    context,
+                    plan,
+                    bitrate = bitrate,
+                    portrait = activeHeight > activeWidth,
                     initialMuted = muted,
                     onAudioLevel = onAudioLevel,
                 )
-                val surface = recorder.start()
-                gl.attachRecordingSurface(surface, recW, safeShort)
-                videoRecorder = recorder
-            }.onSuccess {
+                val surface = created.start()
+                recorder = created
+                check(
+                    gl.attachRecordingSurface(
+                        surface,
+                        created.encodeWidth,
+                        created.encodeHeight,
+                        created.rotated,
+                        created::videoPtsNs,
+                    ),
+                ) { "Failed to connect the camera to the video encoder." }
+                synchronized(recordLock) {
+                    check(generation == sessionGeneration) { "Camera was closed." }
+                    videoRecorder = created
+                    recordingStarting = false
+                }
                 onStarted()
-            }.onFailure { err ->
-                onError("RECORD_ERROR", err.message ?: "Failed to start hardware video encoder.")
+            } catch (err: Throwable) {
+                gl.detachRecordingSurface()
+                recorder?.let { runCatching { it.stop() } }
+                restorePreviewAfterRecording(generation)
+                synchronized(recordLock) { recordingStarting = false }
+                val code = if (err is UnsupportedOperationException) {
+                    "UNSUPPORTED_VIDEO_CONFIG"
+                } else {
+                    "RECORD_ERROR"
+                }
+                onError(code, err.message ?: "Failed to start hardware video encoder.")
             }
         }.start()
+    }
+
+    /**
+     * Makes the camera deliver frames at the recorded size and rate. A different size, or a
+     * high frame rate, needs a session without the full-resolution photo streams.
+     */
+    private fun configureForRecording(plan: VideoPlan, gl: GlPreviewRenderer, generation: Long) {
+        val ready = CountDownLatch(1)
+        var failure: String? = null
+        cameraHandler.post {
+            val builder = previewBuilder
+            val device = cameraDevice
+            val surface = previewSurface
+            if (generation != sessionGeneration || builder == null || device == null || surface == null) {
+                failure = "Camera was closed."
+                ready.countDown()
+                return@post
+            }
+            recordingFps = plan.fps
+            previewFpsRange = builder.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)
+            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, plan.fpsRange)
+            if (builder.get(CaptureRequest.CONTROL_AE_MODE) == CameraMetadata.CONTROL_AE_MODE_OFF) {
+                val frameNs = 1_000_000_000L / plan.fps
+                builder.get(CaptureRequest.SENSOR_EXPOSURE_TIME)?.let {
+                    builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, minOf(it, frameNs))
+                }
+                builder.set(CaptureRequest.SENSOR_FRAME_DURATION, frameNs)
+            }
+            recordingUsesOwnSession = plan.size != previewInputSize || plan.fps > 30
+            if (!recordingUsesOwnSession) {
+                runCatching {
+                    captureSession?.setRepeatingRequest(
+                        builder.build(),
+                        previewCaptureCallback,
+                        cameraHandler,
+                    )
+                }.onFailure { failure = it.message ?: "Camera rejected the frame rate." }
+                ready.countDown()
+                return@post
+            }
+            gl.setInputSize(plan.size.width, plan.size.height)
+            replaceSession(device, builder, listOf(surface), generation) { error ->
+                failure = error
+                ready.countDown()
+            }
+        }
+        check(ready.await(5, TimeUnit.SECONDS)) { "Camera did not switch to video in time." }
+        failure?.let { error(it) }
+    }
+
+    private fun restorePreviewAfterRecording(generation: Long) {
+        cameraHandler.post {
+            if (recordingFps == null) return@post
+            recordingFps = null
+            val hadOwnSession = recordingUsesOwnSession
+            recordingUsesOwnSession = false
+            if (generation != sessionGeneration) return@post
+            val builder = previewBuilder ?: return@post
+            val device = cameraDevice ?: return@post
+            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, previewFpsRange)
+            if (builder.get(CaptureRequest.CONTROL_AE_MODE) == CameraMetadata.CONTROL_AE_MODE_OFF) {
+                // Bring back a slow shutter that was shortened to hold the frame rate.
+                applyPendingManualControls()
+            }
+            if (!hadOwnSession) {
+                runCatching {
+                    captureSession?.setRepeatingRequest(
+                        builder.build(),
+                        previewCaptureCallback,
+                        cameraHandler,
+                    )
+                }
+                return@post
+            }
+            renderer?.setInputSize(previewInputSize.width, previewInputSize.height)
+            val targets = listOfNotNull(previewSurface, imageReader?.surface, rawImageReader?.surface)
+            replaceSession(device, builder, targets, generation) { error ->
+                if (error != null) Log.e(TAG, "Failed to restore preview: $error")
+            }
+        }
+    }
+
+    /** Must run on [cameraHandler]. Calls [onDone] with null on success or an error message. */
+    private fun replaceSession(
+        device: CameraDevice,
+        builder: CaptureRequest.Builder,
+        targets: List<android.view.Surface>,
+        generation: Long,
+        onDone: (String?) -> Unit,
+    ) {
+        // A failed creation can both throw and call back; report only the first outcome.
+        var reported = false
+        val finish = { error: String? ->
+            if (!reported) {
+                reported = true
+                onDone(error)
+            }
+        }
+        val callback = object : CameraCaptureSession.StateCallback() {
+            override fun onConfigured(session: CameraCaptureSession) {
+                if (generation != sessionGeneration) {
+                    runCatching { session.close() }
+                    finish("Camera was closed.")
+                    return
+                }
+                captureSession = session
+                val started = runCatching {
+                    session.setRepeatingRequest(builder.build(), previewCaptureCallback, cameraHandler)
+                }
+                finish(started.exceptionOrNull()?.let { it.message ?: "Camera failed to start." })
+            }
+
+            override fun onConfigureFailed(session: CameraCaptureSession) {
+                finish("Camera rejected this video configuration.")
+            }
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val config = SessionConfiguration(
+                    SessionConfiguration.SESSION_REGULAR,
+                    targets.map { OutputConfiguration(it) },
+                    { cameraHandler.post(it) },
+                    callback,
+                )
+                // Declaring the frame rate up front avoids a pipeline restart on the first frame.
+                config.sessionParameters = builder.build()
+                device.createCaptureSession(config)
+            } else {
+                @Suppress("DEPRECATION")
+                device.createCaptureSession(targets, callback, cameraHandler)
+            }
+        } catch (err: Throwable) {
+            finish(err.message ?: "Failed to create a camera session.")
+        }
     }
 
     fun setRecordingMuted(muted: Boolean) {
@@ -1053,26 +1252,48 @@ class Camera2Engine(
     }
 
     fun pauseRecording() {
-        renderer?.setRecordingPaused(true)
         videoRecorder?.pause()
     }
 
     fun resumeRecording() {
         videoRecorder?.resume()
-        renderer?.setRecordingPaused(false)
     }
 
+    /** Blocks until the file is finalized. Throws if nothing playable was recorded. */
     fun stopRecording(): Map<String, Any> {
-        renderer?.attachRecordingSurface(null)
-        val recorder = videoRecorder ?: return mapOf("path" to "", "durationMs" to 0L)
-        videoRecorder = null
-        val (path, durationMs) = recorder.stop()
-        val thumbPath = extractVideoThumbnail(path)
+        val recorder = synchronized(recordLock) {
+            val active = videoRecorder
+            videoRecorder = null
+            if (active == null) {
+                val saved = interruptedRecording
+                interruptedRecording = null
+                return saved ?: throw IllegalStateException("No recording is active.")
+            }
+            active
+        }
+        renderer?.detachRecordingSurface()
+        restorePreviewAfterRecording(sessionGeneration)
+        val result = recorder.stop()
+        val thumbPath = extractVideoThumbnail(result.path)
         return buildMap {
-            put("path", path)
-            put("durationMs", durationMs)
+            put("path", result.path)
+            put("durationMs", result.durationMs)
+            put("width", result.width)
+            put("height", result.height)
+            put("fps", result.fps)
+            put("droppedFrames", result.droppedFrames)
+            put("codec", result.codec)
             if (thumbPath != null) put("thumbnailPath", thumbPath)
         }
+    }
+
+    /** Saves a recording cut off by the system so the next stop request still returns it. */
+    private fun finishInterruptedRecording() {
+        if (synchronized(recordLock) { videoRecorder } == null) return
+        val saved = runCatching { stopRecording() }
+            .onFailure { Log.e(TAG, "Interrupted recording could not be saved", it) }
+            .getOrNull()
+        synchronized(recordLock) { interruptedRecording = saved }
     }
 
     private fun extractVideoThumbnail(videoPath: String): String? {
@@ -1110,8 +1331,8 @@ class Camera2Engine(
     }
 
     fun stopPreview() {
-        sessionGeneration++
-        runCatching { stopRecording() }
+        synchronized(recordLock) { sessionGeneration++ }
+        finishInterruptedRecording()
         runCatching { captureSession?.close() }
         captureSession = null
         runCatching { cameraDevice?.close() }
@@ -1124,6 +1345,10 @@ class Camera2Engine(
         renderer = null
         runCatching { textureEntry?.release() }
         textureEntry = null
+        previewSurface = null
+        previewBuilder = null
+        recordingFps = null
+        recordingUsesOwnSession = false
     }
 
     private fun applyFrameAndZoomCrop(
@@ -1162,5 +1387,9 @@ class Camera2Engine(
     fun dispose() {
         stopPreview()
         cameraThread.quitSafely()
+    }
+
+    private companion object {
+        const val TAG = "LumoraCamera2"
     }
 }

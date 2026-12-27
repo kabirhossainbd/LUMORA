@@ -115,7 +115,7 @@ class _LumoraSettingsScreenState extends State<LumoraSettingsScreen> {
                                 ),
                               ),
                               Text(
-                                '1080p H.264 • ${_fps}fps • ${_bitrate ~/ 1000000} Mbps',
+                                '${_fps}fps • ${_bitrate ~/ 1000000} Mbps',
                                 style: const TextStyle(
                                   fontFamily: LumoraTokens.fontFamily,
                                   fontSize: 12,

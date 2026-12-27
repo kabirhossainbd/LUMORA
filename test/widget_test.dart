@@ -243,4 +243,52 @@ void main() {
     expect(decoded['schemaVersion'], '1.0.0');
     expect(decoded['deviceModel'], 'Test Phone');
   });
+
+  test('CameraCapability only offers recordable video combinations', () {
+    final cam = CameraCapability.fromMap({
+      'cameraId': '0',
+      'targetFpsRanges': [
+        [30, 30],
+        [60, 60],
+      ],
+      'videoProfiles': [
+        {
+          'width': 2560,
+          'height': 1440,
+          'fps': 30,
+          'avc': true,
+          'hevc': true,
+          'maxBitrate': 30000000,
+        },
+        {'width': 1920, 'height': 1080, 'fps': 30, 'avc': true, 'hevc': true},
+        {'width': 1920, 'height': 1080, 'fps': 60, 'avc': false, 'hevc': true},
+      ],
+    });
+    const fullHd = VideoResolution.fullHd;
+    const quadHd = VideoResolution.quadHd;
+    expect(cam.videoResolutions, [fullHd, quadHd]);
+    expect(cam.videoFrameRates(quadHd), [30]);
+    expect(cam.videoFrameRates(fullHd), [30, 60]);
+    expect(cam.maxVideoBitrate(quadHd), 30000000);
+    expect(cam.maxVideoBitrate(fullHd), isNull);
+    expect(cam.supportsVideo(fullHd, 60, codecHevc: false), isFalse);
+    expect(cam.supportsVideo(fullHd, 60, codecHevc: true), isTrue);
+
+    final legacy = CameraCapability.fromMap({'cameraId': '1'});
+    expect(legacy.videoResolutions, [fullHd]);
+    expect(legacy.videoFrameRates(fullHd), contains(30));
+  });
+
+  test('RecordedVideo describes the measured output', () {
+    final video = RecordedVideo.fromMap({
+      'path': '/a.mp4',
+      'durationMs': 1000,
+      'width': 3840,
+      'height': 2160,
+      'fps': 29.97,
+      'codec': 'hevc',
+    });
+    expect(video.specLabel, '4K • 29.97 fps • HEVC');
+    expect(RecordedVideo.fromMap({'path': '/a.mp4'}).specLabel, isNull);
+  });
 }

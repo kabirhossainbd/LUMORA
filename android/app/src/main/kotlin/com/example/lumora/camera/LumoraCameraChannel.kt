@@ -256,7 +256,16 @@ class LumoraCameraChannel(
                 )
             }
             "stopRecording" -> {
-                result.success(engine.stopRecording())
+                // Finalizing the file blocks, so keep it off the UI thread.
+                Thread {
+                    val outcome = runCatching { engine.stopRecording() }
+                    mainHandler.post {
+                        outcome.fold(
+                            onSuccess = { result.success(it) },
+                            onFailure = { result.error("RECORD_FAILED", it.message, null) },
+                        )
+                    }
+                }.start()
             }
             "setRecordingMuted" -> {
                 val muted = call.argument<Boolean>("muted") ?: false

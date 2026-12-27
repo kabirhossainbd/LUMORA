@@ -5,8 +5,6 @@ import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
-import android.media.MediaCodecList
-import android.media.MediaRecorder
 import android.os.Build
 
 /**
@@ -85,21 +83,11 @@ object CapabilityProbe {
             ?.maxByOrNull { it.width * it.height }
             ?.let { listOf(it.width, it.height) }
 
-        val standardVideoTiers = listOf(
-            3840 to 2160,
-            1920 to 1080,
-            1280 to 720,
-        )
-        val rawVideoSizes = streamMap?.getOutputSizes(MediaRecorder::class.java) ?: emptyArray()
-        val supportedVideoSizes = standardVideoTiers
-            .filter { (w, h) -> rawVideoSizes.any { it.width == w && it.height == h } }
-            .map { (w, h) -> listOf(w, h) }
-
-        val supportsHevc = runCatching {
-            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
-                info.isEncoder && info.supportedTypes.any { it.equals("video/hevc", ignoreCase = true) }
-            }
-        }.getOrDefault(false)
+        val videoProfiles = VideoProfiles.probe(chars)
+        val supportedVideoSizes = videoProfiles
+            .map { listOf(it["width"], it["height"]) }
+            .distinct()
+        val supportsHevc = videoProfiles.any { it["hevc"] == true }
 
         val videoStabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
             ?: IntArray(0)
@@ -125,6 +113,7 @@ object CapabilityProbe {
             "maxZoom" to maxZoom,
             "maxPhotoSize" to maxPhotoSize,
             "supportedVideoSizes" to supportedVideoSizes,
+            "videoProfiles" to videoProfiles,
             "supportsHevc" to supportsHevc,
             "supportsStabilization" to supportsStabilization,
         )

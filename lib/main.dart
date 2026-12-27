@@ -90,13 +90,14 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
   bool _mockPreviewActive = false;
   _CaptureMode _mode = _CaptureMode.photo;
   bool _isRecording = false;
+  bool _recordingBusy = false;
   bool _showGrid = true;
   bool _captureRaw = false;
   bool _torchOn = false;
 
   int _selectedVideoBitrate = 16000000;
   int _selectedVideoFps = 30;
-  bool _videoIs4k = false;
+  VideoResolution _videoResolution = VideoResolution.fullHd;
   bool _videoUseHevc = false;
   bool _isRecordingPaused = false;
   bool _videoMuted = false;
@@ -339,6 +340,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
         _report = report;
         _selectedCamera = defaultCam;
         _isoValue = defaultCam?.isoRange?[0].toDouble();
+        _clampVideoSettings(defaultCam);
         _loading = false;
       });
       if (perms.allGranted && defaultCam != null) {
@@ -415,6 +417,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
       _torchOn = false;
       _zoom = 1.0;
       _isoValue = nextCam.isoRange?[0].toDouble();
+      _clampVideoSettings(nextCam);
     });
     if (wasPreviewing) {
       await _startPreviewFor(nextCam);
@@ -709,7 +712,71 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
     }
   }
 
+  VideoRecordingConfig _resolveVideoConfig(CameraCapability? cam) {
+    final hot = _thermal.isThrottlingRecommended;
+    if (_mode == _CaptureMode.slowMo) {
+      return VideoRecordingConfig(
+        fps: 60,
+        bitrate: 24000000,
+        muted: _videoMuted,
+        useHevc: _useHevcFor(cam, VideoResolution.fullHd, 60),
+      );
+    }
+    final resolution =
+        hot ? VideoResolution.fullHd : _activeVideoResolution(cam);
+    final rates = cam?.videoFrameRates(resolution) ?? const [30];
+    final fps = hot
+        ? rates.first
+        : (rates.contains(_selectedVideoFps) ? _selectedVideoFps : rates.last);
+    if (hot) {
+      _showToast('Phone is hot: recording 1080p $fps fps to protect it');
+    }
+    return VideoRecordingConfig(
+      width: resolution.width,
+      height: resolution.height,
+      fps: fps,
+      bitrate: hot ? 8000000 : _selectedVideoBitrate,
+      muted: _videoMuted,
+      useHevc: _useHevcFor(cam, resolution, fps),
+    );
+  }
+
+  /// The chosen resolution, or 1080p where this camera or mode cannot record it.
+  VideoResolution _activeVideoResolution(CameraCapability? cam) =>
+      _mode != _CaptureMode.slowMo &&
+              (cam?.videoResolutions.contains(_videoResolution) ?? false)
+          ? _videoResolution
+          : VideoResolution.fullHd;
+
+  List<int> _videoBitrateOptions(CameraCapability? cam) {
+    final max = cam?.maxVideoBitrate(_activeVideoResolution(cam));
+    const options = [16000000, 28000000, 50000000];
+    final allowed = options.where((b) => max == null || b <= max).toList();
+    return allowed.isEmpty ? [max!] : allowed;
+  }
+
+  /// HEVC when chosen, or when it is the only codec that can handle the format.
+  bool _useHevcFor(CameraCapability? cam, VideoResolution resolution, int fps) {
+    if (cam == null) return false;
+    final hevc = cam.supportsVideo(resolution, fps, codecHevc: true);
+    final avc = cam.supportsVideo(resolution, fps, codecHevc: false);
+    return hevc && (_videoUseHevc || !avc);
+  }
+
+  /// Keeps frame rate and bitrate valid after the camera or resolution changes.
+  void _clampVideoSettings(CameraCapability? cam) {
+    final rates =
+        cam?.videoFrameRates(_activeVideoResolution(cam)) ?? const [30];
+    if (!rates.contains(_selectedVideoFps)) {
+      _selectedVideoFps = rates.contains(30) ? 30 : rates.last;
+    }
+    final maxBitrate = _videoBitrateOptions(cam).last;
+    if (_selectedVideoBitrate > maxBitrate) _selectedVideoBitrate = maxBitrate;
+  }
+
   Future<void> _toggleRecording() async {
+    if (_recordingBusy) return;
+    _recordingBusy = true;
     try {
       if (_isRecording) {
         _recordingTicker?.cancel();
@@ -734,28 +801,14 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                 .catchError((_) => ''),
           );
         }
-        _showToast('Video saved to Gallery (${video.durationMs} ms)');
-      } else {
-        final useSlowMo = _mode == _CaptureMode.slowMo;
-        final supports4k = _selectedCamera?.supportedVideoSizes
-                .any((s) => s[0] >= 3840) ??
-            false;
-        final use4k = !useSlowMo && _videoIs4k && supports4k;
-        final supportsHevc = _selectedCamera?.supportsHevc ?? false;
-        final config = VideoRecordingConfig(
-          width: use4k ? 3840 : 1920,
-          height: use4k ? 2160 : 1080,
-          fps: useSlowMo
-              ? 60
-              : (_thermal.isThrottlingRecommended ? 24 : _selectedVideoFps),
-          bitrate: useSlowMo
-              ? 24000000
-              : (_thermal.isThrottlingRecommended
-                  ? 8000000
-                  : _selectedVideoBitrate),
-          muted: _videoMuted,
-          useHevc: _videoUseHevc && supportsHevc,
+        final spec = video.specLabel;
+        _showToast(
+          spec == null
+              ? 'Video saved to Gallery (${video.durationMs} ms)'
+              : 'Saved to Gallery: $spec',
         );
+      } else {
+        final config = _resolveVideoConfig(_selectedCamera);
         await widget.cameraClient.startRecording(config: config);
         if (!mounted) return;
         setState(() {
@@ -777,6 +830,8 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
         _isRecordingPaused = false;
       });
       _showToast('Recording error: ${e.message}');
+    } finally {
+      _recordingBusy = false;
     }
   }
 
@@ -793,52 +848,71 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
     setState(() => _isRecordingPaused = next);
   }
 
-  void _toggleVideoResolution(CameraCapability? cam) {
-    if (_isRecording || _mode == _CaptureMode.slowMo) return;
-    final supports4k =
-        cam?.supportedVideoSizes.any((s) => s[0] >= 3840) ?? false;
-    if (!supports4k) {
-      _showToast('4K UHD not supported by this sensor');
+  void _cycleVideoResolution(CameraCapability? cam) {
+    if (_isRecording || cam == null || _mode == _CaptureMode.slowMo) return;
+    final options = cam.videoResolutions;
+    if (options.length < 2) {
+      _showToast('This camera records up to 1080p');
       return;
     }
     HapticFeedback.selectionClick();
-    setState(() => _videoIs4k = !_videoIs4k);
-    _showToast(_videoIs4k ? 'Resolution: 4K UHD' : 'Resolution: 1080p FHD');
+    final idx = options.indexOf(_activeVideoResolution(cam));
+    final next = options[(idx + 1) % options.length];
+    setState(() {
+      _videoResolution = next;
+      // Larger frames need more data to stay clean; the user can still lower it.
+      final recommended = switch (next) {
+        VideoResolution.ultraHd => 50000000,
+        VideoResolution.quadHd => 28000000,
+        VideoResolution.fullHd => 16000000,
+      };
+      if (_selectedVideoBitrate < recommended) {
+        _selectedVideoBitrate = recommended;
+      }
+      _clampVideoSettings(cam);
+    });
+    _showToast('Resolution: ${next.label}');
   }
 
   void _toggleVideoCodec(CameraCapability? cam) {
-    if (_isRecording) return;
-    if (!(cam?.supportsHevc ?? false)) {
-      _showToast('HEVC hardware encoder unavailable');
+    if (_isRecording || cam == null) return;
+    final resolution = _activeVideoResolution(cam);
+    final fps = _mode == _CaptureMode.slowMo ? 60 : _selectedVideoFps;
+    final target = !_useHevcFor(cam, resolution, fps);
+    if (!cam.supportsVideo(resolution, fps, codecHevc: target)) {
+      _showToast(
+        '${target ? 'HEVC' : 'H.264'} unavailable at this resolution and FPS',
+      );
       return;
     }
     HapticFeedback.selectionClick();
-    setState(() => _videoUseHevc = !_videoUseHevc);
+    setState(() => _videoUseHevc = target);
     _showToast(_videoUseHevc ? 'Codec: HEVC (H.265)' : 'Codec: H.264 (AVC)');
   }
 
   void _cycleVideoFps(CameraCapability? cam) {
     if (_isRecording || _mode == _CaptureMode.slowMo) return;
     HapticFeedback.selectionClick();
-    final supports60 = cam?.targetFpsRanges.any((r) => r[1] >= 60) ?? false;
-    final options = supports60 ? const [24, 30, 60] : const [24, 30];
+    final options =
+        cam?.videoFrameRates(_activeVideoResolution(cam)) ?? const [30];
     final idx = options.indexOf(_selectedVideoFps);
     final next = options[(idx + 1) % options.length];
     setState(() => _selectedVideoFps = next);
     _showToast('Video: $next FPS');
   }
 
-  void _cycleVideoBitrate() {
+  void _cycleVideoBitrate(CameraCapability? cam) {
     if (_isRecording) return;
     HapticFeedback.selectionClick();
-    const options = [16000000, 28000000, 50000000];
+    final options = _videoBitrateOptions(cam);
     final idx = options.indexOf(_selectedVideoBitrate);
     final next = options[(idx + 1) % options.length];
     setState(() => _selectedVideoBitrate = next);
     final label = switch (next) {
       50000000 => '50 Mbps Pro',
       28000000 => '28 Mbps High',
-      _ => '16 Mbps Standard',
+      16000000 => '16 Mbps Standard',
+      _ => '${next ~/ 1000000} Mbps',
     };
     _showToast('Bitrate: $label');
   }
@@ -864,12 +938,9 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
   Widget _buildProVideoHud(CameraCapability? cam) {
     final activeFps = _mode == _CaptureMode.slowMo ? 60 : _selectedVideoFps;
     final bitrateMbps = _selectedVideoBitrate ~/ 1000000;
-    final supports4k =
-        cam?.supportedVideoSizes.any((s) => s[0] >= 3840) ?? false;
-    final resLabel = (_videoIs4k && supports4k && _mode != _CaptureMode.slowMo)
-        ? '4K'
-        : '1080P';
-    final codecLabel = (_videoUseHevc && (cam?.supportsHevc ?? false))
+    final resolution = _activeVideoResolution(cam);
+    final canChangeResolution = (cam?.videoResolutions.length ?? 1) > 1;
+    final codecLabel = _useHevcFor(cam, resolution, activeFps)
         ? 'HEVC'
         : 'H.264';
     return Center(
@@ -901,10 +972,12 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
               ],
               LumoraVideoHudPill(
                 icon: Icons.aspect_ratio_rounded,
-                label: resLabel,
-                active: resLabel == '4K',
-                locked: _isRecording || !supports4k || _mode == _CaptureMode.slowMo,
-                onTap: () => _toggleVideoResolution(cam),
+                label: resolution.label,
+                active: resolution != VideoResolution.fullHd,
+                locked: _isRecording ||
+                    !canChangeResolution ||
+                    _mode == _CaptureMode.slowMo,
+                onTap: () => _cycleVideoResolution(cam),
               ),
               const SizedBox(width: 6),
               LumoraVideoHudPill(
@@ -920,7 +993,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                 label: '${bitrateMbps}M',
                 active: bitrateMbps > 16,
                 locked: _isRecording,
-                onTap: _cycleVideoBitrate,
+                onTap: () => _cycleVideoBitrate(cam),
               ),
               const SizedBox(width: 6),
               LumoraVideoHudPill(
@@ -1031,7 +1104,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
           captureRaw: _captureRaw,
           supportsRaw: cam?.supportsRaw ?? false,
           supports60Fps:
-              cam?.targetFpsRanges.any((r) => r[1] >= 60) ?? false,
+              cam?.supports60FpsVideo ?? false,
           selectedFps: _selectedVideoFps,
           selectedBitrate: _selectedVideoBitrate,
           entitlements: _entitlements,
@@ -1057,6 +1130,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
           onVideoPresetChanged: (fps, bitrate) => setState(() {
             _selectedVideoFps = fps;
             _selectedVideoBitrate = bitrate;
+            _clampVideoSettings(cam);
           }),
           onEntitlementChanged: (tier) =>
               setState(() => _entitlements.setTier(tier)),
@@ -1173,8 +1247,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
               activeMode: LumoraCameraMode.photo,
               supportsMacro:
                   (_selectedCamera?.minimumFocusDistanceDiopters ?? 0.0) > 0.0,
-              supportsSlowMo: _selectedCamera?.targetFpsRanges
-                      .any((r) => r[1] >= 60) ??
+              supportsSlowMo: _selectedCamera?.supports60FpsVideo ??
                   false,
               onSelectMode: (m) => _openCameraFromHome(initialMode: m),
             ),
@@ -2171,8 +2244,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                           },
                           supportsMacro:
                               (cam?.minimumFocusDistanceDiopters ?? 0.0) > 0.0,
-                          supportsSlowMo: cam?.targetFpsRanges
-                                  .any((r) => r[1] >= 60) ??
+                          supportsSlowMo: cam?.supports60FpsVideo ??
                               false,
                           onSelectMode: _applyCaptureMode,
                         ),

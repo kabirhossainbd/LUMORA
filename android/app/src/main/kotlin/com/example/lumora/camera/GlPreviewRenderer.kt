@@ -43,12 +43,8 @@ class GlPreviewRenderer(
     private var recordingEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var recordingWidth = outputWidth
     private var recordingHeight = outputHeight
-    @Volatile
-    private var recordingPaused = false
-    @Volatile
-    private var pauseStartNs = 0L
-    @Volatile
-    private var totalPausedNs = 0L
+    private var recordingRotated = false
+    private var recordingPts: ((Long) -> Long?)? = null
 
     private var program = 0
     private var vaoId = 0
@@ -94,6 +90,7 @@ class GlPreviewRenderer(
     private var uFrameAspectLoc = -1
     private var uOutputAspectLoc = -1
     private var uDigitalZoomLoc = -1
+    private var uRotatedLoc = -1
     private var uTotalZoomLoc = -1
     private var uShowPipLoc = -1
     private var uTexelSizeLoc = -1
@@ -199,32 +196,27 @@ class GlPreviewRenderer(
         totalZoom = total.coerceIn(1f, 50f)
     }
 
-    fun setRecordingPaused(paused: Boolean) {
-        if (paused && !recordingPaused) {
-            pauseStartNs = SystemClock.elapsedRealtimeNanos()
-            recordingPaused = true
-        } else if (!paused && recordingPaused) {
-            totalPausedNs += (SystemClock.elapsedRealtimeNanos() - pauseStartNs).coerceAtLeast(0L)
-            recordingPaused = false
-        }
+    /** Changes the camera frame size. Takes effect when the next capture session is created. */
+    fun setInputSize(width: Int, height: Int) {
+        inputSurfaceTexture?.setDefaultBufferSize(width, height)
     }
 
+    /**
+     * Starts drawing camera frames into [surface]. [ptsProvider] maps a camera timestamp
+     * to the recorded one, or returns null to skip the frame.
+     */
     fun attachRecordingSurface(
-        surface: Surface?,
-        width: Int = outputWidth,
-        height: Int = outputHeight,
-    ) {
+        surface: Surface,
+        width: Int,
+        height: Int,
+        rotated: Boolean,
+        ptsProvider: (Long) -> Long?,
+    ): Boolean {
         val latch = CountDownLatch(1)
+        var attached = false
         handler.post {
-            if (recordingEglSurface != EGL14.EGL_NO_SURFACE) {
-                EGL14.eglDestroySurface(eglDisplay, recordingEglSurface)
-                recordingEglSurface = EGL14.EGL_NO_SURFACE
-            }
-            recordingPaused = false
-            totalPausedNs = 0L
-            recordingWidth = width
-            recordingHeight = height
-            if (surface != null && eglConfig != null && !released) {
+            destroyRecordingSurface()
+            if (!released && eglConfig != null) {
                 val created = EGL14.eglCreateWindowSurface(
                     eglDisplay,
                     eglConfig,
@@ -234,11 +226,33 @@ class GlPreviewRenderer(
                 )
                 if (created != null && created != EGL14.EGL_NO_SURFACE) {
                     recordingEglSurface = created
+                    recordingWidth = width
+                    recordingHeight = height
+                    recordingRotated = rotated
+                    recordingPts = ptsProvider
+                    attached = true
                 }
             }
             latch.countDown()
         }
-        latch.await(2, TimeUnit.SECONDS)
+        return latch.await(2, TimeUnit.SECONDS) && attached
+    }
+
+    fun detachRecordingSurface() {
+        val latch = CountDownLatch(1)
+        val posted = handler.post {
+            destroyRecordingSurface()
+            latch.countDown()
+        }
+        if (posted) latch.await(2, TimeUnit.SECONDS)
+    }
+
+    private fun destroyRecordingSurface() {
+        recordingPts = null
+        if (recordingEglSurface != EGL14.EGL_NO_SURFACE) {
+            EGL14.eglDestroySurface(eglDisplay, recordingEglSurface)
+            recordingEglSurface = EGL14.EGL_NO_SURFACE
+        }
     }
 
     override fun onFrameAvailable(surfaceTexture: SurfaceTexture) {
@@ -253,29 +267,34 @@ class GlPreviewRenderer(
             surfaceTexture.updateTexImage()
             surfaceTexture.getTransformMatrix(texMatrix)
 
+            // The recording goes first so a slow preview never delays it.
+            val recSurface = recordingEglSurface
+            if (recSurface != EGL14.EGL_NO_SURFACE) {
+                val ptsNs = recordingPts?.invoke(surfaceTexture.timestamp)
+                if (ptsNs != null) recordFrame(recSurface, ptsNs)
+            }
+
             drawQuad(applyAssists = true)
             if (histogramEnabled) {
                 sampleHistogramIfDue()
             }
             EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+        }
+    }
 
-            val recSurface = recordingEglSurface
-            if (recSurface != EGL14.EGL_NO_SURFACE && !recordingPaused) {
-                if (EGL14.eglMakeCurrent(eglDisplay, recSurface, recSurface, eglContext)) {
-                    drawQuad(
-                        applyAssists = false,
-                        targetW = recordingWidth,
-                        targetH = recordingHeight,
-                    )
-                    EGLExt.eglPresentationTimeANDROID(
-                        eglDisplay,
-                        recSurface,
-                        SystemClock.elapsedRealtimeNanos() - totalPausedNs,
-                    )
-                    EGL14.eglSwapBuffers(eglDisplay, recSurface)
-                    EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
-                }
-            }
+    private fun recordFrame(surface: EGLSurface, ptsNs: Long) {
+        if (!EGL14.eglMakeCurrent(eglDisplay, surface, surface, eglContext)) return
+        try {
+            drawQuad(
+                applyAssists = false,
+                targetW = recordingWidth,
+                targetH = recordingHeight,
+                rotated = recordingRotated,
+            )
+            EGLExt.eglPresentationTimeANDROID(eglDisplay, surface, ptsNs)
+            EGL14.eglSwapBuffers(eglDisplay, surface)
+        } finally {
+            EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
         }
     }
 
@@ -283,6 +302,7 @@ class GlPreviewRenderer(
         applyAssists: Boolean,
         targetW: Int = outputWidth,
         targetH: Int = outputHeight,
+        rotated: Boolean = false,
     ) {
         GLES30.glViewport(0, 0, targetW, targetH)
         GLES30.glClearColor(0f, 0f, 0f, 1f)
@@ -299,6 +319,7 @@ class GlPreviewRenderer(
         GLES30.glUniform1f(uBeautyLevelLoc, beautyLevel)
         GLES30.glUniform2f(uFocusCenterLoc, focusCenterX, 1f - focusCenterY)
         GLES30.glUniform1f(uFrameAspectLoc, frameAspect)
+        GLES30.glUniform1f(uRotatedLoc, if (rotated) 1f else 0f)
         GLES30.glUniform1f(uDigitalZoomLoc, digitalZoom)
         GLES30.glUniform1f(uTotalZoomLoc, totalZoom)
         GLES30.glUniform1f(uShowPipLoc, if (applyAssists && totalZoom >= 2.8f) 1f else 0f)
@@ -431,6 +452,7 @@ class GlPreviewRenderer(
         uFrameAspectLoc = GLES30.glGetUniformLocation(program, "uFrameAspect")
         uOutputAspectLoc = GLES30.glGetUniformLocation(program, "uOutputAspect")
         uDigitalZoomLoc = GLES30.glGetUniformLocation(program, "uDigitalZoom")
+        uRotatedLoc = GLES30.glGetUniformLocation(program, "uRotated")
         uTotalZoomLoc = GLES30.glGetUniformLocation(program, "uTotalZoom")
         uShowPipLoc = GLES30.glGetUniformLocation(program, "uShowPip")
         uTexelSizeLoc = GLES30.glGetUniformLocation(program, "uTexelSize")
@@ -545,10 +567,13 @@ layout(location = 0) in vec2 aPos;
 layout(location = 1) in vec2 aTexCoord;
 uniform mat4 uTexMatrix;
 uniform float uDigitalZoom;
+uniform float uRotated;
 out vec2 vTexCoord;
 out vec2 vScreenCoord;
 void main() {
-  gl_Position = vec4(aPos, 0.0, 1.0);
+  // Landscape-only encoders get the frame turned left; the MP4 rotation tag turns it back.
+  vec2 pos = uRotated > 0.5 ? vec2(-aPos.y, aPos.x) : aPos;
+  gl_Position = vec4(pos, 0.0, 1.0);
   vec2 zoomedCoord = ((aTexCoord - 0.5) / max(uDigitalZoom, 1.0)) + 0.5;
   vTexCoord = (uTexMatrix * vec4(zoomedCoord, 0.0, 1.0)).xy;
   vScreenCoord = aTexCoord;

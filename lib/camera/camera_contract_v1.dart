@@ -46,6 +46,50 @@ class PlatformInfo {
   final String osVersion;
 }
 
+enum VideoResolution {
+  fullHd(1920, 1080, '1080P'),
+  quadHd(2560, 1440, '1440P'),
+  ultraHd(3840, 2160, '4K');
+
+  const VideoResolution(this.width, this.height, this.label);
+
+  final int width;
+  final int height;
+  final String label;
+}
+
+/// A size and frame rate that the camera and a video encoder both support.
+class VideoProfile {
+  const VideoProfile({
+    required this.width,
+    required this.height,
+    required this.fps,
+    this.avc = true,
+    this.hevc = false,
+    this.maxBitrate,
+  });
+
+  factory VideoProfile.fromMap(Map<Object?, Object?> map) {
+    return VideoProfile(
+      width: (map['width'] as num?)?.toInt() ?? 0,
+      height: (map['height'] as num?)?.toInt() ?? 0,
+      fps: (map['fps'] as num?)?.toInt() ?? 0,
+      avc: (map['avc'] as bool?) ?? false,
+      hevc: (map['hevc'] as bool?) ?? false,
+      maxBitrate: (map['maxBitrate'] as num?)?.toInt(),
+    );
+  }
+
+  final int width;
+  final int height;
+  final int fps;
+  final bool avc;
+  final bool hevc;
+
+  /// Highest bitrate the encoder accepts, or null if not reported.
+  final int? maxBitrate;
+}
+
 class CameraCapability {
   const CameraCapability({
     required this.cameraId,
@@ -64,6 +108,7 @@ class CameraCapability {
     this.maxZoom = 8.0,
     this.maxPhotoSize,
     this.supportedVideoSizes = const [],
+    this.videoProfiles = const [],
     this.supportsHevc = false,
     this.supportsStabilization = false,
   });
@@ -113,6 +158,11 @@ class CameraCapability {
               .map((r) => [(r[0] as num).toInt(), (r[1] as num).toInt()])
               .toList() ??
           const [],
+      videoProfiles: (map['videoProfiles'] as List<Object?>?)
+              ?.whereType<Map<Object?, Object?>>()
+              .map(VideoProfile.fromMap)
+              .toList() ??
+          const [],
       supportsHevc: (map['supportsHevc'] as bool?) ?? false,
       supportsStabilization: (map['supportsStabilization'] as bool?) ?? false,
     );
@@ -134,8 +184,57 @@ class CameraCapability {
   final double maxZoom;
   final List<int>? maxPhotoSize;
   final List<List<int>> supportedVideoSizes;
+
+  /// Exact recordable combinations. Empty when the platform does not report them.
+  final List<VideoProfile> videoProfiles;
   final bool supportsHevc;
   final bool supportsStabilization;
+
+  /// Whether video can really be recorded with these settings. [codecHevc] of null
+  /// accepts either codec.
+  bool supportsVideo(VideoResolution resolution, int fps, {bool? codecHevc}) {
+    if (videoProfiles.isEmpty) {
+      return (resolution == VideoResolution.fullHd ||
+              supportedVideoSizes.any((s) => s[0] == resolution.width)) &&
+          (fps < 60 || targetFpsRanges.any((r) => r[1] >= 60)) &&
+          (codecHevc != true || supportsHevc);
+    }
+    return videoProfiles.any(
+      (p) =>
+          p.width == resolution.width &&
+          p.height == resolution.height &&
+          p.fps == fps &&
+          switch (codecHevc) {
+            true => p.hevc,
+            false => p.avc,
+            null => p.avc || p.hevc,
+          },
+    );
+  }
+
+  /// Frame rates offered at a resolution. Never empty at 1080p, where the camera
+  /// falls back to the closest rate it has.
+  List<int> videoFrameRates(VideoResolution resolution) {
+    final rates =
+        [24, 30, 60].where((fps) => supportsVideo(resolution, fps)).toList();
+    return rates.isEmpty && resolution == VideoResolution.fullHd
+        ? const [30]
+        : rates;
+  }
+
+  /// Resolutions that can be recorded, lowest first. Always includes 1080p.
+  List<VideoResolution> get videoResolutions => VideoResolution.values
+      .where((r) => videoFrameRates(r).isNotEmpty)
+      .toList();
+
+  /// Highest bitrate accepted at a resolution, or null if not reported.
+  int? maxVideoBitrate(VideoResolution resolution) => videoProfiles
+      .where((p) => p.width == resolution.width)
+      .map((p) => p.maxBitrate)
+      .nonNulls
+      .fold<int?>(null, (low, b) => low == null || b < low ? b : low);
+
+  bool get supports60FpsVideo => supportsVideo(VideoResolution.fullHd, 60);
 }
 
 class DeviceCapabilityReport {
@@ -270,6 +369,11 @@ class RecordedVideo {
     required this.path,
     required this.durationMs,
     this.thumbnailPath,
+    this.width = 0,
+    this.height = 0,
+    this.fps = 0,
+    this.droppedFrames = 0,
+    this.codec,
   });
 
   factory RecordedVideo.fromMap(Map<Object?, Object?> map) {
@@ -277,12 +381,32 @@ class RecordedVideo {
       path: (map['path'] as String?) ?? '',
       durationMs: (map['durationMs'] as num?)?.toInt() ?? 0,
       thumbnailPath: map['thumbnailPath'] as String?,
+      width: (map['width'] as num?)?.toInt() ?? 0,
+      height: (map['height'] as num?)?.toInt() ?? 0,
+      fps: (map['fps'] as num?)?.toDouble() ?? 0,
+      droppedFrames: (map['droppedFrames'] as num?)?.toInt() ?? 0,
+      codec: map['codec'] as String?,
     );
   }
 
   final String path;
   final int durationMs;
   final String? thumbnailPath;
+  final int width;
+  final int height;
+
+  /// Frame rate measured from the recorded frames, or 0 if not reported.
+  final double fps;
+  final int droppedFrames;
+  final String? codec;
+
+  /// For example "4K • 29.97 fps • HEVC", or null if the platform reports nothing.
+  String? get specLabel {
+    if (height == 0 || fps == 0) return null;
+    final resolution = height >= 2160 ? '4K' : '${height}p';
+    final codecName = codec == 'hevc' ? 'HEVC' : 'H.264';
+    return '$resolution • ${fps.toStringAsFixed(2)} fps • $codecName';
+  }
 }
 
 class PreviewSession {
