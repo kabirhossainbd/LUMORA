@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../../core/design/lumora_icons.dart';
 import '../../camera/camera_contract_v1.dart';
-import '../lumora_theme.dart';
+import '../../core/design/lumora_tokens.dart';
 
 void showLumoraDiagnosticsSheet(
   BuildContext context, {
@@ -11,7 +12,7 @@ void showLumoraDiagnosticsSheet(
 }) {
   showModalBottomSheet<void>(
     context: context,
-    backgroundColor: LumoraColors.surface,
+    backgroundColor: LumoraColors.card,
     isScrollControlled: true,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
@@ -28,7 +29,7 @@ void showLumoraDiagnosticsSheet(
             width: 36,
             height: 4,
             decoration: BoxDecoration(
-              color: LumoraColors.hairline,
+              color: LumoraColors.line,
               borderRadius: BorderRadius.circular(2),
             ),
           ),
@@ -39,27 +40,29 @@ void showLumoraDiagnosticsSheet(
               children: [
                 Text(
                   'Hardware Capabilities',
-                  style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
+                  style: Theme.of(ctx).textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w600),
                 ),
                 Row(
                   children: [
                     IconButton(
                       onPressed: platformInfo == null ? null : onExportReport,
-                      icon: const Icon(Icons.ios_share, color: LumoraColors.gold),
+                      icon: const Icon(
+                        LumoraIcons.export,
+                        color: LumoraColors.rose,
+                      ),
                       tooltip: 'Export Compatibility Report',
                     ),
                     IconButton(
                       onPressed: () => Navigator.of(ctx).pop(),
-                      icon: const Icon(Icons.close),
+                      icon: const Icon(LumoraIcons.x),
                     ),
                   ],
                 ),
               ],
             ),
           ),
-          const Divider(height: 1, color: LumoraColors.hairline),
+          const Divider(height: 1, color: LumoraColors.line),
           Expanded(
             child: ListView(
               controller: scrollController,
@@ -68,13 +71,18 @@ void showLumoraDiagnosticsSheet(
                 if (platformInfo != null)
                   Card(
                     child: ListTile(
-                      leading: const Icon(Icons.memory, color: LumoraColors.gold),
+                      leading: const Icon(
+                        LumoraIcons.cpu,
+                        color: LumoraColors.rose,
+                      ),
                       title: Text(
                         'Engine v${platformInfo.engineVersion} • Contract v${platformInfo.contractVersion}',
                       ),
                       subtitle: Text(
                         '${platformInfo.platform.toUpperCase()} — ${platformInfo.osVersion}',
-                        style: const TextStyle(color: LumoraColors.textSecondary),
+                        style: const TextStyle(
+                          color: LumoraColors.onPaperMuted,
+                        ),
                       ),
                     ),
                   ),
@@ -82,9 +90,8 @@ void showLumoraDiagnosticsSheet(
                 if (report != null) ...[
                   Text(
                     'Detected Cameras (${report.cameras.length}) — ${report.deviceModel}',
-                    style: Theme.of(ctx).textTheme.titleSmall?.copyWith(
-                          color: LumoraColors.textSecondary,
-                        ),
+                    style: Theme.of(ctx).textTheme.titleSmall
+                        ?.copyWith(color: LumoraColors.onPaperMuted),
                   ),
                   const SizedBox(height: 8),
                   for (final cam in report.cameras)
@@ -107,7 +114,8 @@ void showLumoraDiagnosticsSheet(
                                   const Chip(label: Text('Manual Sensor')),
                                 if (cam.supportsManualPostProcessing)
                                   const Chip(label: Text('Manual WB')),
-                                if (cam.supportsRaw) const Chip(label: Text('RAW')),
+                                if (cam.supportsRaw)
+                                  const Chip(label: Text('RAW')),
                                 if (cam.supportsLogicalMultiCamera)
                                   const Chip(label: Text('Multi-Cam')),
                                 if (cam.flashSupported)
@@ -120,7 +128,7 @@ void showLumoraDiagnosticsSheet(
                                 'ISO: ${cam.isoRange![0]} – ${cam.isoRange![1]}',
                                 style: const TextStyle(
                                   fontSize: 12,
-                                  color: LumoraColors.textSecondary,
+                                  color: LumoraColors.onPaperMuted,
                                 ),
                               ),
                             ],

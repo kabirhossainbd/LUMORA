@@ -1,104 +1,117 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../design/lumora_icons.dart';
 import '../design/lumora_tokens.dart';
 
-class LumoraPrimaryButton extends StatelessWidget {
-  const LumoraPrimaryButton({
+/// Shrinks a little under the finger and springs back. The base of every tappable thing.
+class LumoraPress extends StatefulWidget {
+  const LumoraPress({
     super.key,
-    required this.label,
-    required this.onPressed,
-    this.icon,
+    required this.child,
+    required this.onTap,
+    this.label,
+    this.scale = 0.92,
   });
 
-  final String label;
-  final VoidCallback? onPressed;
-  final IconData? icon;
+  final Widget child;
+  final VoidCallback? onTap;
+
+  /// Read by screen readers and shown on a long press.
+  final String? label;
+  final double scale;
+
+  @override
+  State<LumoraPress> createState() => _LumoraPressState();
+}
+
+class _LumoraPressState extends State<LumoraPress> {
+  bool _down = false;
 
   @override
   Widget build(BuildContext context) {
-    return FilledButton(
-      style: FilledButton.styleFrom(
-        backgroundColor: LumoraTokens.champagneGold,
-        foregroundColor: LumoraTokens.obsidianBlack,
-        disabledBackgroundColor: LumoraTokens.disabled,
-        padding: const EdgeInsets.symmetric(
-          horizontal: LumoraTokens.lg,
-          vertical: LumoraTokens.md,
+    final enabled = widget.onTap != null;
+    final button = Semantics(
+      button: true,
+      enabled: enabled,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: enabled ? (_) => setState(() => _down = true) : null,
+        onTapCancel: enabled ? () => setState(() => _down = false) : null,
+        onTapUp: enabled ? (_) => setState(() => _down = false) : null,
+        onTap: enabled
+            ? () {
+                HapticFeedback.selectionClick();
+                widget.onTap!();
+              }
+            : null,
+        child: AnimatedScale(
+          scale: _down ? widget.scale : 1,
+          duration: _down ? LumoraMotion.quick : LumoraMotion.normal,
+          curve: _down ? Curves.easeOut : LumoraMotion.spring,
+          child: widget.child,
         ),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(LumoraTokens.radiusMd),
-        ),
-      ),
-      onPressed: onPressed,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (icon != null) ...[
-            Icon(icon, size: 18),
-            const SizedBox(width: LumoraTokens.sm),
-          ],
-          Text(
-            label,
-            style: const TextStyle(
-              fontFamily: LumoraTokens.fontFamily,
-              fontWeight: FontWeight.w600,
-              fontSize: 13,
-            ),
-          ),
-        ],
       ),
     );
+    final label = widget.label;
+    return label == null ? button : Tooltip(message: label, child: button);
   }
 }
 
-class LumoraSecondaryButton extends StatelessWidget {
-  const LumoraSecondaryButton({
-    super.key,
-    required this.label,
-    required this.onPressed,
-    this.icon,
-  });
+/// Fades and lifts its child into place once. [index] staggers neighbours.
+class LumoraReveal extends StatefulWidget {
+  const LumoraReveal({super.key, required this.child, this.index = 0});
 
-  final String label;
-  final VoidCallback? onPressed;
-  final IconData? icon;
+  final Widget child;
+  final int index;
 
   @override
-  Widget build(BuildContext context) {
-    return OutlinedButton(
-      style: OutlinedButton.styleFrom(
-        backgroundColor: LumoraTokens.elevatedSurface,
-        foregroundColor: LumoraTokens.titaniumSilver,
-        side: const BorderSide(color: LumoraTokens.border),
-        padding: const EdgeInsets.symmetric(
-          horizontal: LumoraTokens.lg,
-          vertical: LumoraTokens.md,
-        ),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(LumoraTokens.radiusMd),
-        ),
-      ),
-      onPressed: onPressed,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (icon != null) ...[
-            Icon(icon, size: 18),
-            const SizedBox(width: LumoraTokens.sm),
-          ],
-          Text(
-            label,
-            style: const TextStyle(
-              fontFamily: LumoraTokens.fontFamily,
-              fontWeight: FontWeight.w600,
-              fontSize: 13,
-            ),
-          ),
-        ],
-      ),
-    );
+  State<LumoraReveal> createState() => _LumoraRevealState();
+}
+
+class _LumoraRevealState extends State<LumoraReveal>
+    with SingleTickerProviderStateMixin {
+  late final int _delay = 60 * widget.index.clamp(0, 8);
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: LumoraMotion.slow + Duration(milliseconds: _delay),
+  );
+  late final Animation<double> _progress = CurvedAnimation(
+    parent: _controller,
+    curve: Interval(
+      _delay / _controller.duration!.inMilliseconds,
+      1,
+      curve: LumoraMotion.enter,
+    ),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _controller.value = 1;
+    } else if (_controller.isDismissed) {
+      _controller.forward();
+    }
   }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FadeTransition(
+    opacity: _progress,
+    child: SlideTransition(
+      position: Tween(
+        begin: const Offset(0, 0.12),
+        end: Offset.zero,
+      ).animate(_progress),
+      child: widget.child,
+    ),
+  );
 }
 
 class LumoraButton extends StatelessWidget {
@@ -107,787 +120,470 @@ class LumoraButton extends StatelessWidget {
     required this.label,
     required this.onPressed,
     this.icon,
-    this.isSecondary = false,
+    this.busy = false,
+    this.tonal = false,
   });
 
   final String label;
   final VoidCallback? onPressed;
   final IconData? icon;
-  final bool isSecondary;
+  final bool busy;
+
+  /// A quieter look for the second choice.
+  final bool tonal;
 
   @override
   Widget build(BuildContext context) {
-    if (isSecondary) {
-      return LumoraSecondaryButton(
-        label: label,
-        onPressed: onPressed,
-        icon: icon,
-      );
-    }
-    return LumoraPrimaryButton(
-      label: label,
-      onPressed: onPressed,
-      icon: icon,
-    );
-  }
-}
-
-class LumoraCard extends StatelessWidget {
-  const LumoraCard({
-    super.key,
-    required this.child,
-    this.padding = const EdgeInsets.all(LumoraTokens.lg),
-    this.borderColor,
-  });
-
-  final Widget child;
-  final EdgeInsetsGeometry padding;
-  final Color? borderColor;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: padding,
-      decoration: BoxDecoration(
-        color: LumoraTokens.graphite,
-        borderRadius: BorderRadius.circular(LumoraTokens.radiusLg),
-        border: Border.all(color: borderColor ?? LumoraTokens.border),
-      ),
-      child: child,
-    );
-  }
-}
-
-class LumoraPremiumCard extends StatelessWidget {
-  const LumoraPremiumCard({
-    super.key,
-    required this.child,
-    this.padding = const EdgeInsets.all(LumoraTokens.lg),
-  });
-
-  final Widget child;
-  final EdgeInsetsGeometry padding;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: padding,
-      decoration: BoxDecoration(
-        gradient: LumoraTokens.darkSurfaceGradient,
-        borderRadius: BorderRadius.circular(LumoraTokens.radiusLg),
-        border: Border.all(color: LumoraTokens.champagneGold.withValues(alpha: 0.45)),
-      ),
-      child: child,
-    );
-  }
-}
-
-class LumoraBadge extends StatelessWidget {
-  const LumoraBadge({
-    super.key,
-    required this.label,
-    this.highlighted = false,
-    this.isCreativeAccent = false,
-  });
-
-  final String label;
-  final bool highlighted;
-  final bool isCreativeAccent;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = isCreativeAccent
-        ? LumoraTokens.electricViolet
-        : (highlighted
-            ? LumoraTokens.champagneGold
-            : LumoraTokens.mutedGrey);
-    final bg = isCreativeAccent
-        ? LumoraTokens.electricVioletSoft
-        : (highlighted
-            ? LumoraTokens.champagneGoldSoft
-            : LumoraTokens.elevatedSurface);
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(
-          color: (highlighted || isCreativeAccent) ? color : LumoraTokens.border,
-        ),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          fontFamily: LumoraTokens.fontFamily,
-          fontSize: 10,
-          fontWeight: FontWeight.w700,
-          color: color,
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final background = tonal
+        ? (dark ? LumoraColors.inkHigh : LumoraColors.blush)
+        : LumoraColors.rose;
+    final foreground = tonal && !dark ? const Color(0xFFB81E48) : Colors.white;
+    return LumoraPress(
+      onTap: busy ? null : onPressed,
+      scale: 0.96,
+      child: AnimatedOpacity(
+        duration: LumoraMotion.quick,
+        opacity: onPressed == null ? 0.45 : 1,
+        child: Container(
+          height: 52,
+          padding: const EdgeInsets.symmetric(horizontal: 22),
+          decoration: BoxDecoration(
+            color: background,
+            borderRadius: BorderRadius.circular(26),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (busy)
+                SizedBox.square(
+                  dimension: 20,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.4,
+                    color: foreground,
+                  ),
+                )
+              else if (icon != null)
+                Icon(icon, size: 20, color: foreground),
+              if (busy || icon != null) const SizedBox(width: 10),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: LumoraText.label.copyWith(
+                    fontSize: 15,
+                    color: foreground,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-class LumoraLoadingIndicator extends StatelessWidget {
-  const LumoraLoadingIndicator({super.key, this.size = 24});
+/// One choice out of a few, with a thumb that glides to it.
+class LumoraSegments<T> extends StatelessWidget {
+  const LumoraSegments({
+    super.key,
+    required this.items,
+    required this.selected,
+    required this.onChanged,
+    this.disabled = const {},
+  });
 
-  final double size;
+  final Map<T, String> items;
+  final T selected;
+  final ValueChanged<T> onChanged;
+  final Set<T> disabled;
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: size,
-      height: size,
-      child: const CircularProgressIndicator(
-        strokeWidth: 2.2,
-        color: LumoraTokens.champagneGold,
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final index = items.keys.toList().indexOf(selected);
+    return Container(
+      height: 40,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: dark ? const Color(0x1FFFFFFF) : LumoraColors.line,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Stack(
+        children: [
+          if (index >= 0)
+            AnimatedAlign(
+              duration: LumoraMotion.normal,
+              curve: LumoraMotion.enter,
+              alignment: Alignment(
+                items.length == 1 ? 0 : -1 + 2 * index / (items.length - 1),
+                0,
+              ),
+              child: FractionallySizedBox(
+                widthFactor: 1 / items.length,
+                heightFactor: 1,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(17),
+                  ),
+                ),
+              ),
+            ),
+          Row(
+            children: [
+              for (final entry in items.entries)
+                Expanded(
+                  child: Semantics(
+                    button: true,
+                    selected: entry.key == selected,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: disabled.contains(entry.key)
+                          ? null
+                          : () {
+                              HapticFeedback.selectionClick();
+                              onChanged(entry.key);
+                            },
+                      child: Center(
+                        child: AnimatedDefaultTextStyle(
+                          duration: LumoraMotion.normal,
+                          style: LumoraText.label.copyWith(
+                            color: entry.key == selected
+                                ? LumoraColors.onPaper
+                                : (dark
+                                          ? Colors.white
+                                          : LumoraColors.onPaperMuted)
+                                      .withValues(
+                                        alpha: disabled.contains(entry.key)
+                                            ? 0.35
+                                            : 1,
+                                      ),
+                          ),
+                          child: Text(entry.value, maxLines: 1),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }
 }
 
+/// A slider that can be dragged anywhere. It fills from [neutral] and ticks when it passes it;
+/// a double tap goes back there.
 class LumoraSlider extends StatelessWidget {
   const LumoraSlider({
     super.key,
-    required this.label,
     required this.value,
-    required this.min,
-    required this.max,
-    required this.valueLabel,
     required this.onChanged,
+    required this.label,
+    this.min = 0,
+    this.max = 1,
+    this.neutral = 0,
+    this.format,
   });
 
-  final String label;
   final double value;
+  final ValueChanged<double> onChanged;
+  final String label;
   final double min;
   final double max;
-  final String valueLabel;
-  final ValueChanged<double>? onChanged;
+  final double neutral;
+  final String Function(double)? format;
+
+  String _text(double v) => format?.call(v) ?? '${(v * 100).round()}';
+
+  void _set(double next) {
+    final clamped = next.clamp(min, max);
+    if (clamped == value) return;
+    final passed = (value - neutral).sign != (clamped - neutral).sign;
+    if (passed || clamped == min || clamped == max) {
+      HapticFeedback.selectionClick();
+    }
+    onChanged(clamped);
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      children: [
-        SizedBox(
-          width: 74,
-          child: Text(label, style: LumoraTokens.caption),
-        ),
-        Expanded(
-          child: Slider(
-            min: min,
-            max: max,
-            value: value.clamp(min, max),
-            onChanged: onChanged,
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final step = (max - min) / 20;
+    return Semantics(
+      slider: true,
+      label: label,
+      value: _text(value),
+      increasedValue: _text((value + step).clamp(min, max)),
+      decreasedValue: _text((value - step).clamp(min, max)),
+      onIncrease: () => _set(value + step),
+      onDecrease: () => _set(value - step),
+      excludeSemantics: true,
+      child: Row(
+        children: [
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, box) {
+                // The knob stays inside the track at both ends.
+                final travel = box.maxWidth - 28;
+                return GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onHorizontalDragUpdate: (d) =>
+                      _set(value + d.delta.dx / travel * (max - min)),
+                  onTapUp: (d) => _set(
+                    min + (d.localPosition.dx - 14) / travel * (max - min),
+                  ),
+                  onDoubleTap: () => _set(neutral),
+                  child: SizedBox(
+                    height: 44,
+                    width: double.infinity,
+                    child: CustomPaint(
+                      painter: _SliderPainter(
+                        at: (value - min) / (max - min),
+                        neutral: (neutral - min) / (max - min),
+                        track: dark
+                            ? const Color(0x33FFFFFF)
+                            : LumoraColors.line,
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
           ),
-        ),
-        SizedBox(
-          width: 48,
-          child: Text(
-            valueLabel,
-            textAlign: TextAlign.end,
-            style: LumoraTokens.telemetryReadout,
+          SizedBox(
+            width: 50,
+            child: Text(
+              _text(value),
+              textAlign: TextAlign.end,
+              style: LumoraText.number.copyWith(
+                color: dark ? Colors.white : LumoraColors.onPaper,
+              ),
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
 
-class HistogramView extends StatelessWidget {
-  const HistogramView({super.key, required this.bins, this.height = 42});
+class _SliderPainter extends CustomPainter {
+  const _SliderPainter({
+    required this.at,
+    required this.neutral,
+    required this.track,
+  });
 
-  final List<double> bins;
-  final double height;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      height: height,
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-      decoration: BoxDecoration(
-        color: LumoraTokens.graphite.withValues(alpha: 0.85),
-        borderRadius: BorderRadius.circular(LumoraTokens.radiusSm),
-        border: Border.all(color: LumoraTokens.border),
-      ),
-      child: CustomPaint(
-        size: Size(double.infinity, height - 8),
-        painter: _HistogramBarsPainter(bins),
-      ),
-    );
-  }
-}
-
-class _HistogramBarsPainter extends CustomPainter {
-  _HistogramBarsPainter(this.bins);
-
-  final List<double> bins;
+  final double at;
+  final double neutral;
+  final Color track;
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (bins.isEmpty) return;
-    final barW = size.width / bins.length;
-    final paint = Paint()..color = LumoraTokens.champagneGold;
-    for (var i = 0; i < bins.length; i++) {
-      final h = (bins[i].clamp(0.0, 1.0)) * size.height;
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromLTWH(
-            i * barW,
-            size.height - h,
-            (barW - 1).clamp(1.0, 10.0),
-            h,
-          ),
-          const Radius.circular(1),
-        ),
-        paint,
+    final y = size.height / 2;
+    double x(double v) => 14 + v.clamp(0.0, 1.0) * (size.width - 28);
+    final line = Paint()
+      ..strokeWidth = 5
+      ..strokeCap = StrokeCap.round
+      ..color = track;
+    canvas.drawLine(Offset(x(0), y), Offset(x(1), y), line);
+    if (at != neutral) {
+      line.color = LumoraColors.rose;
+      canvas.drawLine(Offset(x(neutral), y), Offset(x(at), y), line);
+    }
+    if (neutral > 0 && neutral < 1) {
+      canvas.drawCircle(
+        Offset(x(neutral), y),
+        4,
+        Paint()..color = Colors.white,
       );
     }
-  }
-
-  @override
-  bool shouldRepaint(covariant _HistogramBarsPainter oldDelegate) =>
-      oldDelegate.bins != bins;
-}
-
-class EmptyStateView extends StatelessWidget {
-  const EmptyStateView({
-    super.key,
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(LumoraTokens.xl),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 44, color: LumoraTokens.mutedGrey),
-            const SizedBox(height: LumoraTokens.md),
-            Text(title, style: LumoraTokens.titleMedium),
-            const SizedBox(height: LumoraTokens.xs),
-            Text(
-              subtitle,
-              style: LumoraTokens.caption,
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      ),
+    final knob = Offset(x(at), y);
+    canvas.drawCircle(
+      knob.translate(0, 1.5),
+      12,
+      Paint()
+        ..color = const Color(0x40000000)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3),
     );
+    canvas.drawCircle(knob, 12, Paint()..color = Colors.white);
+    canvas.drawCircle(knob, 4.5, Paint()..color = LumoraColors.rose);
   }
-}
-
-class ErrorView extends StatelessWidget {
-  const ErrorView({
-    super.key,
-    required this.message,
-    required this.onRetry,
-  });
-
-  final String message;
-  final VoidCallback onRetry;
 
   @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(LumoraTokens.xl),
-        child: LumoraCard(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(
-                Icons.videocam_off_outlined,
-                color: LumoraTokens.mutedGrey,
-                size: 40,
-              ),
-              const SizedBox(height: LumoraTokens.md),
-              Text(
-                message,
-                style: LumoraTokens.caption,
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: LumoraTokens.lg),
-              LumoraPrimaryButton(label: 'Retry', onPressed: onRetry),
-            ],
-          ),
-        ),
+  bool shouldRepaint(_SliderPainter old) =>
+      old.at != at || old.neutral != neutral || old.track != track;
+}
+
+class LumoraSwitch extends StatelessWidget {
+  const LumoraSwitch({super.key, required this.value});
+
+  final bool value;
+
+  @override
+  Widget build(BuildContext context) => AnimatedContainer(
+    duration: LumoraMotion.normal,
+    curve: LumoraMotion.enter,
+    width: 50,
+    height: 30,
+    padding: const EdgeInsets.all(3),
+    decoration: BoxDecoration(
+      color: value ? LumoraColors.rose : const Color(0xFFD9CFD2),
+      borderRadius: BorderRadius.circular(15),
+    ),
+    child: AnimatedAlign(
+      duration: LumoraMotion.normal,
+      curve: LumoraMotion.spring,
+      alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+      child: const DecoratedBox(
+        decoration: BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+        child: SizedBox.square(dimension: 24),
       ),
-    );
-  }
+    ),
+  );
 }
 
-class LumoraGlassPanel extends StatelessWidget {
-  const LumoraGlassPanel({
-    super.key,
-    required this.child,
-    this.padding = const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-    this.radius = LumoraTokens.radiusPill,
-    this.color = LumoraTokens.glassDark,
-    this.borderColor = LumoraTokens.glassBorder,
-    this.shadows,
-  });
-
-  final Widget child;
-  final EdgeInsetsGeometry padding;
-  final double radius;
-  final Color color;
-  final Color borderColor;
-  final List<BoxShadow>? shadows;
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedContainer(
-      duration: LumoraTokens.durationFast,
-      curve: LumoraTokens.curveStandard,
-      padding: padding,
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(radius),
-        border: Border.all(color: borderColor),
-        boxShadow: shadows,
-      ),
-      child: child,
-    );
-  }
-}
-
-class LumoraHapticControl extends StatefulWidget {
-  const LumoraHapticControl({
-    super.key,
-    required this.child,
-    required this.onTap,
-    this.enabled = true,
-    this.pressedScale = 0.94,
-  });
-
-  final Widget child;
-  final VoidCallback? onTap;
-  final bool enabled;
-  final double pressedScale;
-
-  @override
-  State<LumoraHapticControl> createState() => _LumoraHapticControlState();
-}
-
-class _LumoraHapticControlState extends State<LumoraHapticControl> {
-  bool _pressed = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final active = widget.enabled && widget.onTap != null;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTapDown: active ? (_) => setState(() => _pressed = true) : null,
-      onTapUp: active
-          ? (_) {
-              setState(() => _pressed = false);
-              HapticFeedback.selectionClick();
-              widget.onTap?.call();
-            }
-          : null,
-      onTapCancel: () {
-        if (_pressed) setState(() => _pressed = false);
-      },
-      child: AnimatedOpacity(
-        duration: LumoraTokens.durationFast,
-        opacity: active ? 1.0 : 0.42,
-        child: AnimatedScale(
-          duration: LumoraTokens.durationFast,
-          curve: LumoraTokens.curveSnappy,
-          scale: _pressed ? widget.pressedScale : 1.0,
-          child: widget.child,
-        ),
-      ),
-    );
-  }
-}
-
-class LumoraPremiumButton extends StatelessWidget {
-  const LumoraPremiumButton({
-    super.key,
-    required this.label,
-    required this.onPressed,
-    this.icon,
-    this.isPrimary = true,
-    this.isLoading = false,
-  });
-
-  final String label;
-  final VoidCallback? onPressed;
-  final IconData? icon;
-  final bool isPrimary;
-  final bool isLoading;
-
-  @override
-  Widget build(BuildContext context) {
-    final enabled = onPressed != null && !isLoading;
-    return LumoraHapticControl(
-      enabled: enabled,
-      pressedScale: 0.97,
-      onTap: enabled ? onPressed : null,
-      child: Container(
-        height: 46,
-        padding: const EdgeInsets.symmetric(horizontal: LumoraTokens.lg),
-        decoration: BoxDecoration(
-          gradient: (isPrimary && enabled) ? LumoraTokens.goldGradient : null,
-          color: isPrimary
-              ? (enabled ? null : LumoraTokens.disabled)
-              : LumoraTokens.elevatedSurface,
-          borderRadius: BorderRadius.circular(LumoraTokens.radiusMd),
-          border: Border.all(
-            color: isPrimary ? Colors.transparent : LumoraTokens.border,
-          ),
-          boxShadow: (isPrimary && enabled) ? LumoraTokens.goldGlow : null,
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (isLoading)
-              SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: isPrimary
-                      ? LumoraTokens.obsidianBlack
-                      : LumoraTokens.champagneGold,
-                ),
-              )
-            else if (icon != null) ...[
-              Icon(
-                icon,
-                size: 18,
-                color: isPrimary
-                    ? LumoraTokens.obsidianBlack
-                    : LumoraTokens.titaniumSilver,
-              ),
-              const SizedBox(width: LumoraTokens.sm),
-            ],
-            if (!isLoading)
-              Text(
-                label,
-                style: TextStyle(
-                  fontFamily: LumoraTokens.fontFamily,
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w700,
-                  color: isPrimary
-                      ? LumoraTokens.obsidianBlack
-                      : LumoraTokens.pureWhite,
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class LumoraAnimatedTab<T> extends StatelessWidget {
-  const LumoraAnimatedTab({
-    super.key,
-    required this.items,
-    required this.selectedValue,
-    required this.onChanged,
-  });
-
-  final List<(T value, String label)> items;
-  final T selectedValue;
-  final ValueChanged<T> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: LumoraTokens.surface,
-        borderRadius: BorderRadius.circular(LumoraTokens.radiusMd),
-        border: Border.all(color: LumoraTokens.border),
-      ),
-      child: Row(
-        children: [
-          for (final item in items)
-            Expanded(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  onChanged(item.$1);
-                },
-                child: AnimatedContainer(
-                  duration: LumoraTokens.durationNormal,
-                  curve: LumoraTokens.curveSnappy,
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  decoration: BoxDecoration(
-                    color: selectedValue == item.$1
-                        ? LumoraTokens.champagneGoldSoft
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: selectedValue == item.$1
-                          ? LumoraTokens.goldBorder
-                          : Colors.transparent,
-                    ),
-                  ),
-                  child: Text(
-                    item.$2,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontFamily: LumoraTokens.fontFamily,
-                      fontSize: 12,
-                      fontWeight: selectedValue == item.$1
-                          ? FontWeight.w700
-                          : FontWeight.w500,
-                      color: selectedValue == item.$1
-                          ? LumoraTokens.champagneGold
-                          : LumoraTokens.mutedGrey,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class LumoraPremiumSlider extends StatelessWidget {
-  const LumoraPremiumSlider({
-    super.key,
-    required this.label,
-    required this.value,
-    required this.min,
-    required this.max,
-    required this.onChanged,
-    this.formatValue,
-  });
-
-  final String label;
-  final double value;
-  final double min;
-  final double max;
-  final ValueChanged<double> onChanged;
-  final String Function(double)? formatValue;
-
-  @override
-  Widget build(BuildContext context) {
-    final text = formatValue != null
-        ? formatValue!(value)
-        : (max >= 1000 ? value.round().toString() : value.toStringAsFixed(2));
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 68,
-            child: Text(label, style: LumoraTokens.label),
-          ),
-          Expanded(
-            child: SliderTheme(
-              data: SliderTheme.of(context).copyWith(
-                trackHeight: 2.5,
-                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
-                overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
-              ),
-              child: Slider(
-                value: value.clamp(min, max),
-                min: min,
-                max: max,
-                onChanged: onChanged,
-              ),
-            ),
-          ),
-          Container(
-            width: 54,
-            alignment: Alignment.centerRight,
-            child: Text(text, style: LumoraTokens.telemetryValue),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class LumoraRecordingIndicator extends StatefulWidget {
-  const LumoraRecordingIndicator({
-    super.key,
-    required this.secondsListenable,
-    required this.specLabel,
-    this.isDangerBadge = false,
-    this.trailing,
-  });
-
-  final ValueNotifier<int> secondsListenable;
-  final String specLabel;
-  final bool isDangerBadge;
-  final Widget? trailing;
-
-  @override
-  State<LumoraRecordingIndicator> createState() =>
-      _LumoraRecordingIndicatorState();
-}
-
-class _LumoraRecordingIndicatorState extends State<LumoraRecordingIndicator>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _blink = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 800),
-  )..repeat(reverse: true);
-
-  @override
-  void dispose() {
-    _blink.dispose();
-    super.dispose();
-  }
-
-  String _format(int total) {
-    final m = (total ~/ 60).toString().padLeft(2, '0');
-    final s = (total % 60).toString().padLeft(2, '0');
-    return '$m:$s';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return LumoraGlassPanel(
-      color: LumoraTokens.glassDark,
-      borderColor: LumoraTokens.crimsonBorder,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          FadeTransition(
-            opacity: Tween<double>(begin: 0.35, end: 1.0).animate(_blink),
-            child: const Icon(
-              Icons.fiber_manual_record,
-              color: LumoraTokens.error,
-              size: 11,
-            ),
-          ),
-          const SizedBox(width: 6),
-          ValueListenableBuilder<int>(
-            valueListenable: widget.secondsListenable,
-            builder: (_, sec, _) => Text(
-              _format(sec),
-              style: LumoraTokens.telemetryValue.copyWith(fontSize: 12),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Text(
-            widget.specLabel,
-            style: LumoraTokens.telemetryLabel.copyWith(
-              color: widget.isDangerBadge
-                  ? LumoraTokens.error
-                  : LumoraTokens.champagneGold,
-            ),
-          ),
-          if (widget.trailing != null) ...[
-            const SizedBox(width: 8),
-            widget.trailing!,
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class LumoraBeforeAfterSlider extends StatefulWidget {
-  const LumoraBeforeAfterSlider({
-    super.key,
-    required this.before,
-    required this.after,
-  });
+/// Drag the handle to compare two versions of the same picture.
+class LumoraCompare extends StatefulWidget {
+  const LumoraCompare({super.key, required this.before, required this.after});
 
   final Widget before;
   final Widget after;
 
   @override
-  State<LumoraBeforeAfterSlider> createState() =>
-      _LumoraBeforeAfterSliderState();
+  State<LumoraCompare> createState() => _LumoraCompareState();
 }
 
-class _LumoraBeforeAfterSliderState extends State<LumoraBeforeAfterSlider> {
+class _LumoraCompareState extends State<LumoraCompare> {
   double _split = 0.5;
 
   @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final w = constraints.maxWidth;
-        final h = constraints.maxHeight;
-        final dividerX = (w * _split).clamp(24.0, (w - 24.0).clamp(24.0, w));
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onHorizontalDragUpdate: (d) {
-            if (w <= 0) return;
-            setState(() {
-              _split = (_split + d.delta.dx / w).clamp(0.05, 0.95);
-            });
-          },
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              widget.after,
-              ClipRect(
-                clipper: _LeftSplitClipper(dividerX),
-                child: widget.before,
-              ),
-              Positioned(
-                left: dividerX - 1,
-                top: 0,
-                bottom: 0,
-                child: Container(
-                  width: 2,
-                  color: LumoraTokens.champagneGold,
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) => GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onHorizontalDragUpdate: (d) => setState(
+        () => _split = (_split + d.delta.dx / box.maxWidth).clamp(0.04, 0.96),
+      ),
+      child: LumoraSplit(
+        split: _split,
+        before: widget.before,
+        after: widget.after,
+      ),
+    ),
+  );
+}
+
+/// Shows [before] on the left of [split] and [after] on the right.
+class LumoraSplit extends StatelessWidget {
+  const LumoraSplit({
+    super.key,
+    required this.split,
+    required this.before,
+    required this.after,
+    this.handle = true,
+  });
+
+  final double split;
+  final Widget before;
+  final Widget after;
+  final bool handle;
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.expand,
+    children: [
+      after,
+      ClipRect(clipper: _LeftClipper(split), child: before),
+      if (split > 0.001 && split < 0.999)
+        Align(
+          alignment: Alignment(split * 2 - 1, 0),
+          child: const SizedBox(
+            width: 2,
+            height: double.infinity,
+            child: ColoredBox(color: Colors.white),
+          ),
+        ),
+      if (handle)
+        Align(
+          alignment: Alignment(split * 2 - 1, 0.7),
+          // As narrow as the line, so both move together.
+          child: const SizedBox(
+            width: 2,
+            height: 36,
+            child: OverflowBox(
+              maxWidth: 36,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  shape: BoxShape.circle,
+                ),
+                child: SizedBox.square(
+                  dimension: 36,
+                  child: Icon(
+                    LumoraIcons.arrowsLeftRight,
+                    size: 20,
+                    color: LumoraColors.onPaper,
+                  ),
                 ),
               ),
-              Positioned(
-                left: dividerX - 15,
-                top: h * 0.5 - 15,
-                child: Container(
-                  width: 30,
-                  height: 30,
-                  decoration: BoxDecoration(
-                    color: LumoraTokens.obsidianBlack,
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: LumoraTokens.champagneGold,
-                      width: 1.5,
-                    ),
-                  ),
-                  child: const Icon(
-                    Icons.compare_arrows_rounded,
-                    size: 16,
-                    color: LumoraTokens.champagneGold,
-                  ),
+            ),
+          ),
+        ),
+    ],
+  );
+}
+
+class _LeftClipper extends CustomClipper<Rect> {
+  const _LeftClipper(this.split);
+
+  final double split;
+
+  @override
+  Rect getClip(Size size) =>
+      Rect.fromLTWH(0, 0, size.width * split, size.height);
+
+  @override
+  bool shouldReclip(_LeftClipper old) => old.split != split;
+}
+
+/// Asks before something that cannot be undone, or before leaving.
+Future<bool> confirmLumora(
+  BuildContext context, {
+  required String title,
+  required String message,
+  required String action,
+}) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: Text(message),
+        actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+        actions: [
+          Row(
+            children: [
+              Expanded(
+                child: LumoraButton(
+                  label: 'Cancel',
+                  tonal: true,
+                  onPressed: () => Navigator.of(context).pop(false),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: LumoraButton(
+                  label: action,
+                  onPressed: () => Navigator.of(context).pop(true),
                 ),
               ),
             ],
           ),
-        );
-      },
-    );
-  }
-}
-
-class _LeftSplitClipper extends CustomClipper<Rect> {
-  const _LeftSplitClipper(this.width);
-  final double width;
-
-  @override
-  Rect getClip(Size size) => Rect.fromLTWH(0, 0, width, size.height);
-
-  @override
-  bool shouldReclip(covariant _LeftSplitClipper oldClipper) =>
-      oldClipper.width != width;
-}
+        ],
+      ),
+    ) ??
+    false;

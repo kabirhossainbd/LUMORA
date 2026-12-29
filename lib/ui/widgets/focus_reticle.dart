@@ -1,65 +1,81 @@
 import 'package:flutter/material.dart';
 
-import '../lumora_theme.dart';
+import '../../core/design/lumora_tokens.dart';
 
+/// Marks the tapped subject. The sun beside it shows the brightness set by dragging.
 class FocusReticle extends StatelessWidget {
-  const FocusReticle({super.key, required this.visible});
+  const FocusReticle({
+    super.key,
+    required this.visible,
+    required this.exposure,
+    required this.sunOnLeft,
+  });
+
+  static const double size = 72;
+
+  /// Distance from the ring's center to the sun.
+  static const double sunOffset = 58;
 
   final bool visible;
 
+  /// Brightness in stops, from -2 to 2.
+  final ValueNotifier<double> exposure;
+  final bool sunOnLeft;
+
   @override
-  Widget build(BuildContext context) {
-    return AnimatedOpacity(
-      duration: const Duration(milliseconds: 180),
-      opacity: visible ? 1.0 : 0.0,
-      child: AnimatedScale(
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutBack,
-        scale: visible ? 1.0 : 1.35,
-        child: SizedBox(
-          width: 56,
-          height: 56,
-          child: CustomPaint(painter: _ReticlePainter()),
-        ),
+  Widget build(BuildContext context) => AnimatedOpacity(
+    duration: LumoraMotion.normal,
+    opacity: visible ? 1 : 0,
+    child: TweenAnimationBuilder<double>(
+      tween: Tween(begin: 1.45, end: 1),
+      duration: LumoraMotion.slow,
+      curve: LumoraMotion.enter,
+      builder: (context, scale, child) =>
+          Transform.scale(scale: scale, child: child),
+      child: CustomPaint(
+        size: const Size.square(size),
+        painter: _ReticlePainter(exposure, sunOnLeft),
       ),
-    );
-  }
+    ),
+  );
 }
 
 class _ReticlePainter extends CustomPainter {
+  _ReticlePainter(this.exposure, this.sunOnLeft) : super(repaint: exposure);
+
+  final ValueNotifier<double> exposure;
+  final bool sunOnLeft;
+
   @override
   void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = LumoraColors.gold
-      ..strokeWidth = 2.0
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
+    final center = size.center(Offset.zero);
+    final line = Paint()
+      ..color = Colors.white
+      ..strokeWidth = 1.8
+      ..strokeCap = StrokeCap.round
+      ..style = PaintingStyle.stroke;
+    canvas
+      ..drawCircle(center, size.width / 2 - 2, line)
+      ..drawCircle(center, 2.5, Paint()..color = Colors.white);
 
-    const corner = 12.0;
-    final w = size.width;
-    final h = size.height;
-
-    // Top-left
-    canvas.drawLine(const Offset(0, corner), Offset.zero, paint);
-    canvas.drawLine(Offset.zero, const Offset(corner, 0), paint);
-    // Top-right
-    canvas.drawLine(Offset(w - corner, 0), Offset(w, 0), paint);
-    canvas.drawLine(Offset(w, 0), Offset(w, corner), paint);
-    // Bottom-left
-    canvas.drawLine(Offset(0, h - corner), Offset(0, h), paint);
-    canvas.drawLine(Offset(0, h), Offset(corner, h), paint);
-    // Bottom-right
-    canvas.drawLine(Offset(w - corner, h), Offset(w, h), paint);
-    canvas.drawLine(Offset(w, h - corner), Offset(w, h), paint);
-
-    // Center dot
-    canvas.drawCircle(
-      Offset(w / 2, h / 2),
-      2.5,
-      Paint()..color = LumoraColors.gold,
-    );
+    final x =
+        center.dx +
+        (sunOnLeft ? -FocusReticle.sunOffset : FocusReticle.sunOffset);
+    final sun = Offset(x, center.dy - exposure.value / 2 * 44);
+    canvas
+      ..drawLine(Offset(x, center.dy - 58), sun.translate(0, -13), line)
+      ..drawLine(sun.translate(0, 13), Offset(x, center.dy + 58), line)
+      ..drawCircle(sun, 4, Paint()..color = Colors.white);
+    canvas.save();
+    canvas.translate(sun.dx, sun.dy);
+    for (var i = 0; i < 8; i++) {
+      canvas
+        ..drawLine(const Offset(0, -7), const Offset(0, -9), line)
+        ..rotate(3.14159265 / 4);
+    }
+    canvas.restore();
   }
 
   @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+  bool shouldRepaint(_ReticlePainter old) => old.sunOnLeft != sunOnLeft;
 }

@@ -2,54 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-import '../../../ui/lumora_theme.dart';
-
-class LumoraModeTab extends StatelessWidget {
-  const LumoraModeTab({
-    super.key,
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        curve: Curves.easeOutCubic,
-        margin: const EdgeInsets.symmetric(horizontal: 4),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-        decoration: BoxDecoration(
-          color: selected
-              ? LumoraColors.gold.withValues(alpha: 0.16)
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: selected
-                ? LumoraColors.gold.withValues(alpha: 0.55)
-                : Colors.transparent,
-          ),
-        ),
-        child: AnimatedDefaultTextStyle(
-          duration: const Duration(milliseconds: 180),
-          style: TextStyle(
-            fontSize: 12.5,
-            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-            color: selected ? LumoraColors.gold : LumoraColors.textSecondary,
-          ),
-          child: Text(label),
-        ),
-      ),
-    );
-  }
-}
+import '../../../core/design/lumora_tokens.dart';
 
 class LumoraRuleOfThirdsPainter extends CustomPainter {
   const LumoraRuleOfThirdsPainter();
@@ -72,58 +25,15 @@ class LumoraRuleOfThirdsPainter extends CustomPainter {
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
-class LumoraAssistPill extends StatelessWidget {
-  const LumoraAssistPill({
-    super.key,
-    required this.label,
-    required this.active,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool active;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 140),
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-        decoration: BoxDecoration(
-          color: active
-              ? LumoraColors.gold
-              : Colors.white.withValues(alpha: 0.06),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 10,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.6,
-            color: active ? LumoraColors.obsidian : LumoraColors.textPrimary,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class LumoraFrameGuidePainter extends CustomPainter {
-  const LumoraFrameGuidePainter({required this.guideIndex});
+  const LumoraFrameGuidePainter({required this.aspect});
 
-  final int guideIndex;
+  /// Width / height of the frame.
+  final double aspect;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final targetAspect = switch (guideIndex) {
-      1 => 9.0 / 16.0,
-      2 => 1.0 / 2.39,
-      3 => 3.0 / 4.0,
-      _ => size.width / size.height,
-    };
+    final targetAspect = aspect;
 
     double guideW = size.width;
     double guideH = guideW / targetAspect;
@@ -149,19 +59,19 @@ class LumoraFrameGuidePainter extends CustomPainter {
       guideRect,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.0
-        ..color = LumoraColors.gold.withValues(alpha: 0.72),
+        ..strokeWidth = 1.5
+        ..color = Colors.white,
     );
   }
 
   @override
   bool shouldRepaint(covariant LumoraFrameGuidePainter oldDelegate) =>
-      oldDelegate.guideIndex != guideIndex;
+      oldDelegate.aspect != aspect;
 }
 
 class LumoraHorizonLevelPainter extends CustomPainter {
   LumoraHorizonLevelPainter({required this.rollListenable})
-      : super(repaint: rollListenable);
+    : super(repaint: rollListenable);
 
   final ValueNotifier<double> rollListenable;
 
@@ -171,7 +81,7 @@ class LumoraHorizonLevelPainter extends CustomPainter {
     final deg = rollListenable.value;
     final isLevel = deg.abs() < 1.2;
     final color = isLevel
-        ? LumoraColors.gold
+        ? LumoraColors.rose
         : Colors.white.withValues(alpha: 0.75);
 
     final paint = Paint()
@@ -205,7 +115,7 @@ class LumoraHorizonLevelPainter extends CustomPainter {
 
 class LumoraLiveHistogramPainter extends CustomPainter {
   LumoraLiveHistogramPainter({required this.binsListenable})
-      : super(repaint: binsListenable);
+    : super(repaint: binsListenable);
 
   final ValueNotifier<List<double>> binsListenable;
 
@@ -214,7 +124,7 @@ class LumoraLiveHistogramPainter extends CustomPainter {
     final bins = binsListenable.value;
     if (bins.isEmpty) {
       final linePaint = Paint()
-        ..color = LumoraColors.gold.withValues(alpha: 0.35)
+        ..color = Colors.white.withValues(alpha: 0.35)
         ..strokeWidth = 1.0;
       canvas.drawLine(
         Offset(0, size.height - 2),
@@ -225,8 +135,7 @@ class LumoraLiveHistogramPainter extends CustomPainter {
     }
 
     final barW = size.width / bins.length;
-    final fillPaint = Paint()
-      ..color = LumoraColors.gold.withValues(alpha: 0.78);
+    final fillPaint = Paint()..color = Colors.white.withValues(alpha: 0.78);
     for (var i = 0; i < bins.length; i++) {
       final h = (bins[i].clamp(0.0, 1.0) * size.height).clamp(1.5, size.height);
       canvas.drawRect(
@@ -262,8 +171,8 @@ class LumoraAudioVuMeter extends StatelessWidget {
           children: List.generate(bars, (i) {
             final on = i < activeBars;
             final color = i >= 6
-                ? LumoraColors.crimson
-                : (i >= 4 ? LumoraColors.gold : LumoraColors.emerald);
+                ? LumoraColors.recording
+                : (i >= 4 ? LumoraColors.peach : LumoraColors.success);
             return Container(
               width: 3,
               height: 8,
@@ -276,76 +185,6 @@ class LumoraAudioVuMeter extends StatelessWidget {
           }),
         );
       },
-    );
-  }
-}
-
-class LumoraVideoHudPill extends StatelessWidget {
-  const LumoraVideoHudPill({
-    super.key,
-    required this.icon,
-    required this.label,
-    required this.active,
-    this.locked = false,
-    this.danger = false,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-  final bool active;
-  final bool locked;
-  final bool danger;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final fg = danger
-        ? LumoraColors.crimson
-        : (active ? LumoraColors.gold : LumoraColors.textPrimary);
-    final bg = danger
-        ? LumoraColors.crimson.withValues(alpha: 0.16)
-        : (active
-            ? LumoraColors.gold.withValues(alpha: 0.18)
-            : Colors.white.withValues(alpha: 0.08));
-    final border = danger
-        ? LumoraColors.crimson.withValues(alpha: 0.5)
-        : (active
-            ? LumoraColors.gold.withValues(alpha: 0.55)
-            : Colors.white.withValues(alpha: 0.12));
-
-    return GestureDetector(
-      onTap: locked ? null : onTap,
-      child: AnimatedOpacity(
-        duration: const Duration(milliseconds: 160),
-        opacity: locked ? 0.55 : 1.0,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: border),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 13, color: fg),
-              const SizedBox(width: 4),
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.4,
-                  color: fg,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }

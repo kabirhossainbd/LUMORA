@@ -301,8 +301,9 @@ final class LumoraCameraChannel: NSObject {
         .map { url in
           let isVid = url.pathExtension.lowercased() == "mp4"
           let thumb = VideoRecorder.thumbnailUrl(for: url).path
+          let edited = url.deletingPathExtension().path + "_processed.jpg"
           var item: [String: Any] = [
-            "path": url.path,
+            "path": !isVid && fm.fileExists(atPath: edited) ? edited : url.path,
             "originalPath": url.path,
             "isVideo": isVid,
             "title": isVid ? "VIDEO" : (url.pathExtension.lowercased() == "dng" ? "RAW DNG" : "PHOTO"),
@@ -315,6 +316,10 @@ final class LumoraCameraChannel: NSObject {
       if let args = call.arguments as? [String: Any],
          let path = args["path"] as? String {
         try? FileManager.default.removeItem(atPath: path)
+        let base = (path as NSString).deletingPathExtension
+        for suffix in ["_processed.jpg", "_preview_tmp.jpg", ".lumora.json"] {
+          try? FileManager.default.removeItem(atPath: base + suffix)
+        }
         if path.hasSuffix(".mp4") {
           let thumb = VideoRecorder.thumbnailUrl(for: URL(fileURLWithPath: path))
           try? FileManager.default.removeItem(at: thumb)
@@ -353,14 +358,40 @@ final class LumoraCameraChannel: NSObject {
     }
   }
 
+  /// The photo with upright pixels, turned clockwise and no larger than [maxEdge] (0 keeps
+  /// the full size).
+  static func editInput(_ photo: UIImage, maxEdge: Int, quarterTurns: Int) -> UIImage {
+    var size = CGSize(width: photo.size.width * photo.scale, height: photo.size.height * photo.scale)
+    let longEdge = max(size.width, size.height)
+    if maxEdge > 0, longEdge > CGFloat(maxEdge) {
+      let scale = CGFloat(maxEdge) / longEdge
+      size = CGSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
+    }
+    let sideways = quarterTurns % 2 != 0
+    let output = sideways ? CGSize(width: size.height, height: size.width) : size
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1
+    format.opaque = true
+    format.preferredRange = .standard
+    return UIGraphicsImageRenderer(size: output, format: format).image { context in
+      context.cgContext.translateBy(x: output.width / 2, y: output.height / 2)
+      context.cgContext.rotate(by: CGFloat(quarterTurns) * .pi / 2)
+      photo.draw(in: CGRect(
+        x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height
+      ))
+    }
+  }
+
   private func processPhotoOffThread(
     originalPath: String,
     recipe: [String: Any],
     cubeText: String?,
     result: @escaping FlutterResult
   ) {
-    guard let image = UIImage(contentsOfFile: originalPath),
-          let cgImage = image.cgImage else {
+    let maxEdge = (recipe["maxEdge"] as? NSNumber)?.intValue ?? 0
+    let turns = (recipe["rotationQuarterTurns"] as? NSNumber)?.intValue ?? 0
+    guard let photo = UIImage(contentsOfFile: originalPath),
+          let cgImage = Self.editInput(photo, maxEdge: maxEdge, quarterTurns: turns).cgImage else {
       DispatchQueue.main.async {
         result(FlutterError(code: "PROCESS_ERROR", message: "Unable to decode \(originalPath)", details: nil))
       }
@@ -430,16 +461,19 @@ final class LumoraCameraChannel: NSObject {
             let outCg = ctx.makeImage() else {
         return nil
       }
-      return UIImage(cgImage: outCg, scale: image.scale, orientation: image.imageOrientation)
+      return UIImage(cgImage: outCg)
     }
 
     let origUrl = URL(fileURLWithPath: originalPath)
     let baseName = origUrl.deletingPathExtension().lastPathComponent
     let parent = origUrl.deletingLastPathComponent()
-    let processedUrl = parent.appendingPathComponent("\(baseName)_processed.jpg")
+    // A small preview must never replace the saved edit.
+    let isPreview = maxEdge > 0
+    let suffix = isPreview ? "_preview_tmp.jpg" : "_processed.jpg"
+    let processedUrl = parent.appendingPathComponent("\(baseName)\(suffix)")
     let sidecarUrl = parent.appendingPathComponent("\(baseName).lumora.json")
 
-    guard let jpegData = outImage?.jpegData(compressionQuality: 0.95) else {
+    guard let jpegData = outImage?.jpegData(compressionQuality: isPreview ? 0.88 : 0.95) else {
       DispatchQueue.main.async {
         result(FlutterError(code: "PROCESS_ERROR", message: "Failed to encode processed JPEG", details: nil))
       }
@@ -448,12 +482,14 @@ final class LumoraCameraChannel: NSObject {
 
     do {
       try jpegData.write(to: processedUrl)
-      var sidecar = recipe
-      sidecar["originalPath"] = originalPath
-      sidecar["processedPath"] = processedUrl.path
-      sidecar["engineVersion"] = LumoraEngineBridge.engineVersion()
-      let jsonData = try JSONSerialization.data(withJSONObject: sidecar, options: [.prettyPrinted])
-      try jsonData.write(to: sidecarUrl)
+      if !isPreview {
+        var sidecar = recipe
+        sidecar["originalPath"] = originalPath
+        sidecar["processedPath"] = processedUrl.path
+        sidecar["engineVersion"] = LumoraEngineBridge.engineVersion()
+        let jsonData = try JSONSerialization.data(withJSONObject: sidecar, options: [.prettyPrinted])
+        try jsonData.write(to: sidecarUrl)
+      }
       let hist = LumoraEngineBridge.computeLumaHistogramRgba8(
         outData,
         width: width,

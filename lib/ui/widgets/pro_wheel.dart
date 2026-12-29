@@ -5,12 +5,13 @@ import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import '../../camera/camera_contract_v1.dart';
+import '../../core/components/lumora_components.dart';
 import '../../core/design/lumora_tokens.dart';
 
 enum ProDialAxis { ev, iso, shutter, wb, focus }
 
 /// Compact, unobstructed inline precision wheel for Pro Camera controls.
-/// Uses a fixed center Champagne Gold needle and a 60/120fps RepaintBoundary
+/// Uses a fixed center needle and a 60/120fps RepaintBoundary
 /// scrolling ruler with fling inertia so dialing feels effortless.
 class LumoraProWheel extends StatefulWidget {
   const LumoraProWheel({
@@ -39,7 +40,8 @@ class LumoraProWheel extends StatefulWidget {
     double? shutterNs,
     double? wbKelvin,
     double? focusDiopters,
-  }) onChanged;
+  })
+  onChanged;
   final VoidCallback onResetAuto;
 
   @override
@@ -102,29 +104,33 @@ class _LumoraProWheelState extends State<LumoraProWheel>
       case ProDialAxis.ev:
         return (-2.0, 2.0, widget.ev.clamp(-2.0, 2.0));
       case ProDialAxis.iso:
-        final minIso =
-            _supportsIso ? widget.camera.isoRange![0].toDouble() : 50.0;
+        final minIso = _supportsIso
+            ? widget.camera.isoRange![0].toDouble()
+            : 50.0;
         final maxIso = _supportsIso
             ? widget.camera.isoRange![1].toDouble().clamp(minIso, 3200.0)
             : 3200.0;
         return (minIso, maxIso, widget.iso.clamp(minIso, maxIso));
       case ProDialAxis.shutter:
         final minNs = _supportsShutter
-            ? widget.camera.exposureTimeRangeNs![0]
-                .toDouble()
-                .clamp(1000000.0, 66666666.0)
+            ? widget.camera.exposureTimeRangeNs![0].toDouble().clamp(
+                1000000.0,
+                66666666.0,
+              )
             : 1000000.0;
         final maxNs = _supportsShutter
-            ? widget.camera.exposureTimeRangeNs![1]
-                .toDouble()
-                .clamp(minNs, 66666666.0)
+            ? widget.camera.exposureTimeRangeNs![1].toDouble().clamp(
+                minNs,
+                66666666.0,
+              )
             : 66666666.0;
         return (minNs, maxNs, widget.shutterNs.clamp(minNs, maxNs));
       case ProDialAxis.wb:
         return (2800.0, 7500.0, widget.wbKelvin.clamp(2800.0, 7500.0));
       case ProDialAxis.focus:
-        final maxF =
-            _supportsFocus ? widget.camera.minimumFocusDistanceDiopters! : 10.0;
+        final maxF = _supportsFocus
+            ? widget.camera.minimumFocusDistanceDiopters!
+            : 10.0;
         return (0.0, maxF, widget.focusDiopters.clamp(0.0, maxF));
     }
   }
@@ -199,12 +205,11 @@ class _LumoraProWheelState extends State<LumoraProWheel>
   @override
   Widget build(BuildContext context) {
     return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      margin: const EdgeInsets.symmetric(horizontal: 12),
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
       decoration: BoxDecoration(
-        color: LumoraTokens.surface,
-        borderRadius: BorderRadius.circular(LumoraTokens.radiusLg),
-        border: Border.all(color: LumoraTokens.divider),
+        color: LumoraColors.veilStrong,
+        borderRadius: BorderRadius.circular(24),
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -231,48 +236,67 @@ class _LumoraProWheelState extends State<LumoraProWheel>
                   (1000000000.0 / shutterVal.clamp(1000000.0, 66666666.0))
                       .round();
 
-              return SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    _AxisChip(
-                      label: 'EV ${evVal >= 0 ? '+' : ''}${evVal.toStringAsFixed(1)}',
-                      selected: _axis == ProDialAxis.ev,
-                      onTap: () => _selectAxis(ProDialAxis.ev),
+              return Row(
+                children: [
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          _AxisChip(
+                            label:
+                                'EV ${evVal >= 0 ? '+' : ''}${evVal.toStringAsFixed(1)}',
+                            selected: _axis == ProDialAxis.ev,
+                            onTap: () => _selectAxis(ProDialAxis.ev),
+                          ),
+                          if (_supportsIso)
+                            _AxisChip(
+                              label: 'ISO ${isoVal.round()}',
+                              selected: _axis == ProDialAxis.iso,
+                              onTap: () => _selectAxis(ProDialAxis.iso),
+                            ),
+                          if (_supportsShutter)
+                            _AxisChip(
+                              label: '1/${shutterDenom}s',
+                              selected: _axis == ProDialAxis.shutter,
+                              onTap: () => _selectAxis(ProDialAxis.shutter),
+                            ),
+                          if (_supportsWb)
+                            _AxisChip(
+                              label: '${wbVal.round()}K',
+                              selected: _axis == ProDialAxis.wb,
+                              onTap: () => _selectAxis(ProDialAxis.wb),
+                            ),
+                          if (_supportsFocus)
+                            _AxisChip(
+                              label: focusVal <= 0.05
+                                  ? 'AF'
+                                  : 'MF ${focusVal.toStringAsFixed(1)}',
+                              selected: _axis == ProDialAxis.focus,
+                              onTap: () => _selectAxis(ProDialAxis.focus),
+                            ),
+                        ],
+                      ),
                     ),
-                    if (_supportsIso)
-                      _AxisChip(
-                        label: 'ISO ${isoVal.round()}',
-                        selected: _axis == ProDialAxis.iso,
-                        onTap: () => _selectAxis(ProDialAxis.iso),
+                  ),
+                  const SizedBox(width: 6),
+                  // Always in reach, whatever the row scrolls to.
+                  LumoraPress(
+                    onTap: widget.previewActive ? widget.onResetAuto : null,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 9,
                       ),
-                    if (_supportsShutter)
-                      _AxisChip(
-                        label: '1/${shutterDenom}s',
-                        selected: _axis == ProDialAxis.shutter,
-                        onTap: () => _selectAxis(ProDialAxis.shutter),
+                      child: Text(
+                        'Auto',
+                        style: LumoraText.label.copyWith(
+                          color: LumoraColors.peach,
+                        ),
                       ),
-                    if (_supportsWb)
-                      _AxisChip(
-                        label: '${wbVal.round()}K',
-                        selected: _axis == ProDialAxis.wb,
-                        onTap: () => _selectAxis(ProDialAxis.wb),
-                      ),
-                    if (_supportsFocus)
-                      _AxisChip(
-                        label: focusVal <= 0.05
-                            ? 'AF'
-                            : 'MF ${focusVal.toStringAsFixed(1)}',
-                        selected: _axis == ProDialAxis.focus,
-                        onTap: () => _selectAxis(ProDialAxis.focus),
-                      ),
-                    _AxisChip(
-                      label: 'AUTO',
-                      selected: false,
-                      onTap: widget.previewActive ? widget.onResetAuto : null,
                     ),
-                  ],
-                ),
+                  ),
+                ],
               );
             },
           ),
@@ -301,7 +325,11 @@ class _LumoraProWheelState extends State<LumoraProWheel>
                       final normVelocity = -vx / _rulerSpan;
                       _flingController.value = _normNotifier.value;
                       _flingController.animateWith(
-                        FrictionSimulation(0.035, _normNotifier.value, normVelocity),
+                        FrictionSimulation(
+                          0.035,
+                          _normNotifier.value,
+                          normVelocity,
+                        ),
                       );
                     } else {
                       _emitValue(_normNotifier.value);
@@ -364,27 +392,21 @@ class _AxisChip extends StatelessWidget {
         onTap: onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 140),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           decoration: BoxDecoration(
-            color: selected
-                ? LumoraTokens.electricVioletSoft
-                : LumoraTokens.elevatedSurface,
-            borderRadius: BorderRadius.circular(10),
+            color: selected ? Colors.white : LumoraColors.inkHigh,
+            borderRadius: BorderRadius.circular(17),
             border: Border.all(
-              color: selected
-                  ? LumoraTokens.electricViolet
-                  : LumoraTokens.border,
+              color: selected ? Colors.white : LumoraColors.inkHigh,
             ),
           ),
           child: Text(
             label,
             style: TextStyle(
-              fontFamily: LumoraTokens.fontFamily,
-              fontSize: 11,
+              fontFamily: LumoraText.numberFamily,
+              fontSize: 12.5,
               fontWeight: FontWeight.w600,
-              color: selected
-                  ? LumoraTokens.champagneGold
-                  : LumoraTokens.titaniumSilver,
+              color: selected ? LumoraColors.onPaper : LumoraColors.onInk,
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
@@ -429,7 +451,7 @@ class _PrecisionWheelPainter extends CustomPainter {
       final tickH = isMajor ? 16.0 : 9.0;
 
       _tickPaint
-        ..color = LumoraTokens.titaniumSilver.withValues(alpha: alpha)
+        ..color = LumoraColors.onInkMuted.withValues(alpha: alpha)
         ..strokeWidth = isMajor ? 1.6 : 1.0;
 
       canvas.drawLine(
@@ -439,21 +461,18 @@ class _PrecisionWheelPainter extends CustomPainter {
       );
     }
 
-    final goldColor =
-        LumoraTokens.champagneGold.withValues(alpha: enabled ? 1.0 : 0.35);
-    _needlePaint.color = goldColor;
-    _dotPaint.color = goldColor;
+    final needleColor = LumoraColors.rose.withValues(
+      alpha: enabled ? 1.0 : 0.35,
+    );
+    _needlePaint.color = needleColor;
+    _dotPaint.color = needleColor;
 
     canvas.drawLine(
       Offset(centerX, 2),
       Offset(centerX, size.height - 1),
       _needlePaint,
     );
-    canvas.drawCircle(
-      Offset(centerX, 4),
-      2.5,
-      _dotPaint,
-    );
+    canvas.drawCircle(Offset(centerX, 4), 2.5, _dotPaint);
   }
 
   @override

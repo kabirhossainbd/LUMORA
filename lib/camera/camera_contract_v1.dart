@@ -142,7 +142,8 @@ class CameraCapability {
           (map['minimumFocusDistanceDiopters'] as num?)?.toDouble(),
       focalLengthsMm:
           focalRaw?.map((e) => (e as num).toDouble()).toList() ?? const [],
-      targetFpsRanges: fpsRaw
+      targetFpsRanges:
+          fpsRaw
               ?.whereType<List<Object?>>()
               .where((r) => r.length == 2)
               .map((r) => [(r[0] as num).toInt(), (r[1] as num).toInt()])
@@ -152,13 +153,15 @@ class CameraCapability {
       maxPhotoSize: maxPhotoRaw != null && maxPhotoRaw.length == 2
           ? [(maxPhotoRaw[0] as num).toInt(), (maxPhotoRaw[1] as num).toInt()]
           : null,
-      supportedVideoSizes: videoSizesRaw
+      supportedVideoSizes:
+          videoSizesRaw
               ?.whereType<List<Object?>>()
               .where((r) => r.length == 2)
               .map((r) => [(r[0] as num).toInt(), (r[1] as num).toInt()])
               .toList() ??
           const [],
-      videoProfiles: (map['videoProfiles'] as List<Object?>?)
+      videoProfiles:
+          (map['videoProfiles'] as List<Object?>?)
               ?.whereType<Map<Object?, Object?>>()
               .map(VideoProfile.fromMap)
               .toList() ??
@@ -215,8 +218,11 @@ class CameraCapability {
   /// Frame rates offered at a resolution. Never empty at 1080p, where the camera
   /// falls back to the closest rate it has.
   List<int> videoFrameRates(VideoResolution resolution) {
-    final rates =
-        [24, 30, 60].where((fps) => supportsVideo(resolution, fps)).toList();
+    final rates = [
+      24,
+      30,
+      60,
+    ].where((fps) => supportsVideo(resolution, fps)).toList();
     return rates.isEmpty && resolution == VideoResolution.fullHd
         ? const [30]
         : rates;
@@ -466,7 +472,7 @@ class ImageEditRecipe {
     this.shadows = 0.0,
     this.wbKelvin = 5500.0,
     this.wbTint = 0.0,
-    this.skinProtect = 0.5,
+    this.skinProtect = 0,
     this.denoiseStrength = 0.0,
     this.sharpenAmount = 0.0,
     this.lutIntensity = 0.0,
@@ -480,6 +486,9 @@ class ImageEditRecipe {
   final double shadows;
   final double wbKelvin;
   final double wbTint;
+
+  /// How much a look is held back on skin. The live picture shows the whole look, so
+  /// anything above 0 makes the photo differ from what was seen.
   final double skinProtect;
   final double denoiseStrength;
   final double sharpenAmount;
@@ -535,12 +544,10 @@ class ProcessedPhotoResult {
 }
 
 class LumoraCameraClient {
-  LumoraCameraClient({
-    MethodChannel? channel,
-    EventChannel? telemetryChannel,
-  }) : _channel = channel ?? const MethodChannel(channelName),
-       _telemetryChannel =
-           telemetryChannel ?? const EventChannel(telemetryChannelName);
+  LumoraCameraClient({MethodChannel? channel, EventChannel? telemetryChannel})
+    : _channel = channel ?? const MethodChannel(channelName),
+      _telemetryChannel =
+          telemetryChannel ?? const EventChannel(telemetryChannelName);
 
   static const String channelName = 'com.lumora.camera/v1';
   static const String telemetryChannelName = 'com.lumora.camera/v1/telemetry';
@@ -680,10 +687,7 @@ class LumoraCameraClient {
       LumoraFfiBridge.instance.setFocusPoint(cx, cy);
       return;
     }
-    await _channel.invokeMethod<void>('setFocusPoint', {
-      'x': cx,
-      'y': cy,
-    });
+    await _channel.invokeMethod<void>('setFocusPoint', {'x': cx, 'y': cy});
   }
 
   Future<void> setFlashMode(String mode) async {
@@ -742,14 +746,10 @@ class LumoraCameraClient {
     }
   }
 
-  Future<CapturedPhoto> capturePhoto({
-    bool captureRaw = false,
-  }) async {
+  Future<CapturedPhoto> capturePhoto({bool captureRaw = false}) async {
     final result = await _channel.invokeMapMethod<Object?, Object?>(
       'capturePhoto',
-      {
-        'captureRaw': captureRaw,
-      },
+      {'captureRaw': captureRaw},
     );
     if (result == null) {
       throw PlatformException(
@@ -779,10 +779,7 @@ class LumoraCameraClient {
   }
 
   Future<void> startRecording({VideoRecordingConfig? config}) async {
-    await _channel.invokeMethod<void>(
-      'startRecording',
-      config?.toMap(),
-    );
+    await _channel.invokeMethod<void>('startRecording', config?.toMap());
   }
 
   Future<RecordedVideo> stopRecording() async {
@@ -920,10 +917,10 @@ class LumoraCameraClient {
     required String path,
     bool isVideo = false,
   }) async {
-    final result = await _channel.invokeMethod<String>(
-      'saveToGallery',
-      {'path': path, 'isVideo': isVideo},
-    );
+    final result = await _channel.invokeMethod<String>('saveToGallery', {
+      'path': path,
+      'isVideo': isVideo,
+    });
     return result ?? path;
   }
 

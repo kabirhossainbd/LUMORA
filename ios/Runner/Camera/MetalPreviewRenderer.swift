@@ -372,7 +372,10 @@ final class MetalPreviewRenderer: NSObject, FlutterTexture {
     }
 
     if (u.lutIntensity > 0.001) {
-      float3 graded = lutTex.sample(smooth, clamp(color, 0.0, 1.0)).rgb;
+      // The table's first and last entries sit half a texel in from the edges.
+      float lutSize = float(lutTex.get_width());
+      float3 at = (clamp(color, 0.0, 1.0) * (lutSize - 1.0) + 0.5) / lutSize;
+      float3 graded = lutTex.sample(smooth, at).rgb;
       color = mix(color, graded, u.lutIntensity);
     }
 

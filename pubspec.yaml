@@ -78,6 +78,18 @@ flutter:
           weight: 700
         - asset: assets/font/Manrope-ExtraBold.ttf
           weight: 800
+    - family: Outfit
+      fonts:
+        - asset: assets/font/Outfit.ttf
+    - family: Phosphor
+      fonts:
+        - asset: assets/font/phosphor/Phosphor.ttf
+    - family: PhosphorFill
+      fonts:
+        - asset: assets/font/phosphor/Phosphor-Fill.ttf
+    - family: PhosphorDuotone
+      fonts:
+        - asset: assets/font/phosphor/Phosphor-Duotone.ttf
     - family: Montserrat
       fonts:
         - asset: assets/font/Montserrat-ExtraBold.ttf

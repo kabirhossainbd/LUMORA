@@ -126,17 +126,16 @@ class _LumoraZoomArcWheelState extends State<LumoraZoomArcWheel>
             return Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
               decoration: BoxDecoration(
-                color: LumoraTokens.glassDark,
+                color: LumoraColors.veil,
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: LumoraTokens.glassBorder),
               ),
               child: Text(
-                '${focalMm}mm  •  ${z.toStringAsFixed(1)}x',
+                '${focalMm}mm   ${z.toStringAsFixed(1)}×',
                 style: const TextStyle(
-                  fontFamily: LumoraTokens.fontFamily,
+                  fontFamily: LumoraText.numberFamily,
                   fontSize: 13.5,
                   fontWeight: FontWeight.w700,
-                  color: LumoraTokens.champagneGold,
+                  color: LumoraColors.onInk,
                   fontFeatures: [FontFeature.tabularFigures()],
                 ),
               ),
@@ -206,7 +205,7 @@ class _ZoomArcPainter extends CustomPainter {
   final Paint _bgPaint = Paint();
   final Paint _tickPaint = Paint()..strokeCap = StrokeCap.round;
   final Paint _needlePaint = Paint()
-    ..color = LumoraTokens.champagneGold
+    ..color = LumoraColors.rose
     ..strokeWidth = 2.2
     ..strokeCap = StrokeCap.round;
 
@@ -280,7 +279,7 @@ class _ZoomArcPainter extends CustomPainter {
           text: TextSpan(
             text: '$mm',
             style: TextStyle(
-              fontFamily: LumoraTokens.fontFamily,
+              fontFamily: LumoraText.numberFamily,
               fontSize: 10,
               fontWeight: FontWeight.w600,
               color: Colors.white.withValues(alpha: alpha * 0.88),
@@ -295,7 +294,7 @@ class _ZoomArcPainter extends CustomPainter {
       }
     }
 
-    // Fixed center Champagne Gold indicator tick
+    // Fixed center indicator tick
     canvas.drawLine(
       Offset(size.width / 2, center.dy - radius - 18),
       Offset(size.width / 2, center.dy - radius - 3),

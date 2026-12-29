@@ -1,5 +1,6 @@
 import CoreVideo
 import ImageIO
+import UIKit
 import UniformTypeIdentifiers
 import XCTest
 @testable import Runner
@@ -97,6 +98,19 @@ class CameraEffectsTests: XCTestCase {
     XCTAssertEqual(pixel(recorded, 500, 500), [0, 0, 0])
   }
 
+  /// A look that changes nothing must leave the middle tones alone too, not only the ends.
+  func testNeutralLookLeavesMiddleTonesAlone() throws {
+    let corners = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0), (0, 0, 1), (1, 0, 1), (0, 1, 1), (1, 1, 1)]
+    let neutral = corners.map { "\($0.0) \($0.1) \($0.2)" }.joined(separator: "\n")
+    let frame = try picture { _, _ in [90, 90, 90] }
+    let plain = pixel(renderer.process(frame, recording: true), 500, 500)
+    effects.setLut(cubeText: "LUT_3D_SIZE 2\n" + neutral, intensity: 1)
+    let graded = pixel(renderer.process(frame, recording: true), 500, 500)
+    for channel in 0..<3 {
+      XCTAssertEqual(Double(graded[channel]), Double(plain[channel]), accuracy: 3)
+    }
+  }
+
   func testHistogramCoversTheWholePicture() throws {
     let bins = MetalPreviewRenderer.histogram(
       try picture { x, _ in x < 540 ? [0, 0, 0] : [255, 255, 255] }
@@ -171,6 +185,19 @@ class CameraEffectsTests: XCTestCase {
     let p = (CVPixelBufferGetBaseAddress(buffer)! + y * CVPixelBufferGetBytesPerRow(buffer) + x * 4)
       .assumingMemoryBound(to: UInt8.self)
     return [Int(p[2]), Int(p[1]), Int(p[0])]
+  }
+
+  func testEditStartsFromAnUprightSmallTurnedPhoto() throws {
+    // Stored sideways (orientation 6), so it shows as 200 wide and 400 high.
+    let photo = try XCTUnwrap(UIImage(data: jpeg(width: 400, height: 200)))
+    func size(_ image: UIImage) -> [Int] {
+      XCTAssertEqual(image.imageOrientation, .up)
+      return [image.cgImage?.width ?? 0, image.cgImage?.height ?? 0]
+    }
+    let edit = LumoraCameraChannel.editInput
+    XCTAssertEqual(size(edit(photo, 0, 0)), [200, 400])
+    XCTAssertEqual(size(edit(photo, 0, 1)), [400, 200])
+    XCTAssertEqual(size(edit(photo, 100, 0)), [50, 100])
   }
 
   private func jpeg(width: Int, height: Int) throws -> Data {
