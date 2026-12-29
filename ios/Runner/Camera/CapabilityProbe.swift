@@ -59,18 +59,10 @@ final class CapabilityProbe {
       supportsRaw = !photoOutput.availableRawPhotoPixelFormatTypes.isEmpty
     }
 
-    var supportsHevc = false
-    if #available(iOS 11.0, *) {
-      supportsHevc = true
-    }
-
-    let videoTiers: [(Int32, Int32)] = [(3840, 2160), (1920, 1080), (1280, 720)]
-    let supportedVideoSizes: [[Int]] = videoTiers.compactMap { (w, h) in
-      let supported = device.formats.contains { format in
-        let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-        return dims.width >= w && dims.height >= h
-      }
-      return supported ? [Int(w), Int(h)] : nil
+    let videoProfiles = VideoProfiles.probe(device)
+    let supportsHevc = videoProfiles.contains { $0["hevc"] as? Bool == true }
+    let supportedVideoSizes: [[Int]] = VideoProfiles.sizes.compactMap { width, height in
+      videoProfiles.contains { $0["height"] as? Int == height } ? [width, height] : nil
     }
 
     let maxPhotoDims = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
@@ -93,6 +85,7 @@ final class CapabilityProbe {
       "maxZoom": maxZoom,
       "maxPhotoSize": [Int(maxPhotoDims.width), Int(maxPhotoDims.height)],
       "supportedVideoSizes": supportedVideoSizes,
+      "videoProfiles": videoProfiles,
       "supportsHevc": supportsHevc,
       "supportsStabilization": device.activeFormat.isVideoStabilizationModeSupported(.standard),
     ]

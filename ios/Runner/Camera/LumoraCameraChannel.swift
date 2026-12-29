@@ -29,6 +29,9 @@ final class LumoraCameraChannel: NSObject {
     self.engine = AVFoundationEngine(textureRegistry: textureRegistry)
     super.init()
     self.telemetryChannel.setStreamHandler(thermalMonitor)
+    self.engine.onCameraState = { [weak self] in self?.thermalMonitor.emit(["cameraState": $0]) }
+    self.engine.onHistogram = { [weak self] in self?.thermalMonitor.emit(["histogram": $0]) }
+    self.engine.onAudioLevel = { [weak self] in self?.thermalMonitor.emit(["audioLevel": $0]) }
     self.channel.setMethodCallHandler { [weak self] call, result in
       self?.handle(call: call, result: result)
     }
@@ -164,6 +167,8 @@ final class LumoraCameraChannel: NSObject {
       engine.setPortraitBokeh(enabled)
       result(nil)
     case "setBeautyLevel":
+      let args = call.arguments as? [String: Any]
+      engine.setBeautyLevel((args?["level"] as? NSNumber)?.floatValue ?? 0)
       result(nil)
     case "setFrameAspect":
       let args = call.arguments as? [String: Any]
@@ -192,20 +197,29 @@ final class LumoraCameraChannel: NSObject {
       }
     case "startRecording":
       let args = call.arguments as? [String: Any]
-      let fps = args?["fps"] as? Int ?? 30
-      let bitrate = args?["bitrate"] as? Int ?? 16_000_000
-      let muted = args?["muted"] as? Bool ?? false
-      engine.startRecording(fps: fps, bitrate: bitrate, muted: muted) { outcome in
+      let plan = RecordingPlan(
+        width: args?["width"] as? Int ?? 1920,
+        height: args?["height"] as? Int ?? 1080,
+        fps: args?["fps"] as? Int ?? 30,
+        bitrate: args?["bitrate"] as? Int ?? 16_000_000,
+        useHevc: args?["useHevc"] as? Bool ?? false
+      )
+      engine.startRecording(plan: plan, muted: args?["muted"] as? Bool ?? false) { outcome in
         switch outcome {
         case .success:
           result(nil)
         case .failure(let error):
-          result(FlutterError(code: "RECORD_ERROR", message: error.localizedDescription, details: nil))
+          result(Self.flutterError(error, fallback: "RECORD_ERROR"))
         }
       }
     case "stopRecording":
-      engine.stopRecording { payload in
-        result(payload)
+      engine.stopRecording { outcome in
+        switch outcome {
+        case .success(let payload):
+          result(payload)
+        case .failure(let error):
+          result(Self.flutterError(error, fallback: "RECORD_FAILED"))
+        }
       }
     case "setRecordingMuted":
       let args = call.arguments as? [String: Any]
@@ -213,8 +227,10 @@ final class LumoraCameraChannel: NSObject {
       engine.setRecordingMuted(muted)
       result(nil)
     case "pauseRecording":
+      engine.pauseRecording()
       result(nil)
     case "resumeRecording":
+      engine.resumeRecording()
       result(nil)
     case "openVideoTexture":
       guard let args = call.arguments as? [String: Any],
@@ -227,8 +243,7 @@ final class LumoraCameraChannel: NSObject {
       let playerTex = LumoraVideoPlayerTexture(
         url: URL(fileURLWithPath: path),
         registry: textureRegistry
-      ) { [weak self] payload in
-        self?.videoPlayerTexture = playerTex
+      ) { payload in
         result(payload)
       }
       self.videoPlayerTexture = playerTex
@@ -260,18 +275,21 @@ final class LumoraCameraChannel: NSObject {
       result(nil)
     case "listSessionMedia":
       let fm = FileManager.default
-      let dir = fm.temporaryDirectory
-      let urls = (try? fm.contentsOfDirectory(
-        at: dir,
-        includingPropertiesForKeys: [.contentModificationDateKey],
-        options: [.skipsHiddenFiles]
-      )) ?? []
+      let dirs = [fm.temporaryDirectory, try? AVFoundationEngine.videoDirectory()]
+      let urls = dirs.compactMap { $0 }.flatMap { dir in
+        (try? fm.contentsOfDirectory(
+          at: dir,
+          includingPropertiesForKeys: [.contentModificationDateKey],
+          options: [.skipsHiddenFiles]
+        )) ?? []
+      }
       let items: [[String: Any]] = urls
         .filter { url in
           let name = url.lastPathComponent
           return name.hasPrefix("lumora_") &&
             !name.hasSuffix("_preview_tmp.jpg") &&
             !name.hasSuffix("_processed.jpg") &&
+            !name.hasSuffix(".thumb.jpg") &&
             (name.hasSuffix(".jpg") || name.hasSuffix(".dng") || name.hasSuffix(".mp4"))
         }
         .sorted { a, b in
@@ -282,18 +300,25 @@ final class LumoraCameraChannel: NSObject {
         .prefix(100)
         .map { url in
           let isVid = url.pathExtension.lowercased() == "mp4"
-          return [
+          let thumb = VideoRecorder.thumbnailUrl(for: url).path
+          var item: [String: Any] = [
             "path": url.path,
             "originalPath": url.path,
             "isVideo": isVid,
             "title": isVid ? "VIDEO" : (url.pathExtension.lowercased() == "dng" ? "RAW DNG" : "PHOTO"),
           ]
+          if isVid, fm.fileExists(atPath: thumb) { item["thumbnailPath"] = thumb }
+          return item
         }
       result(items)
     case "deleteMediaFile":
       if let args = call.arguments as? [String: Any],
          let path = args["path"] as? String {
         try? FileManager.default.removeItem(atPath: path)
+        if path.hasSuffix(".mp4") {
+          let thumb = VideoRecorder.thumbnailUrl(for: URL(fileURLWithPath: path))
+          try? FileManager.default.removeItem(at: thumb)
+        }
       }
       result(nil)
     case "processPhoto":
@@ -450,6 +475,14 @@ final class LumoraCameraChannel: NSObject {
         result(FlutterError(code: "PROCESS_ERROR", message: error.localizedDescription, details: nil))
       }
     }
+  }
+
+  private static func flutterError(_ error: Error, fallback: String) -> FlutterError {
+    FlutterError(
+      code: (error as? CameraFailure)?.code ?? fallback,
+      message: error.localizedDescription,
+      details: nil
+    )
   }
 
   private func closeVideoTextureInternal() {
