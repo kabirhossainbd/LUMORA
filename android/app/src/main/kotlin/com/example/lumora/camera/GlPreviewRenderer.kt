@@ -94,6 +94,8 @@ class GlPreviewRenderer(
     private var uTotalZoomLoc = -1
     private var uShowPipLoc = -1
     private var uTexelSizeLoc = -1
+    private var uScreenScaleLoc = -1
+    private var uBlurSamplesLoc = -1
     private var lastHistTimeMs = 0L
     private val histReadBuffer: ByteBuffer = ByteBuffer.allocateDirect(32 * 32 * 4)
 
@@ -327,6 +329,8 @@ class GlPreviewRenderer(
             uOutputAspectLoc,
             outputWidth.toFloat() / maxOf(1, outputHeight).toFloat(),
         )
+        GLES30.glUniform2f(uScreenScaleLoc, 1f, 1f)
+        GLES30.glUniform1i(uBlurSamplesLoc, PREVIEW_BLUR_SAMPLES)
         GLES30.glUniform2f(
             uTexelSizeLoc,
             1f / maxOf(1, outputWidth).toFloat(),
@@ -429,15 +433,7 @@ class GlPreviewRenderer(
     }
 
     private fun initGl() {
-        val vs = compileShader(GLES30.GL_VERTEX_SHADER, VERTEX_SHADER)
-        val fs = compileShader(GLES30.GL_FRAGMENT_SHADER, FRAGMENT_SHADER)
-        program = GLES30.glCreateProgram().also {
-            GLES30.glAttachShader(it, vs)
-            GLES30.glAttachShader(it, fs)
-            GLES30.glLinkProgram(it)
-            GLES30.glDeleteShader(vs)
-            GLES30.glDeleteShader(fs)
-        }
+        program = linkProgram(FRAGMENT_SHADER)
         uTexMatrixLoc = GLES30.glGetUniformLocation(program, "uTexMatrix")
         uFragTexMatrixLoc = GLES30.glGetUniformLocation(program, "uFragTexMatrix")
         uCameraTexLoc = GLES30.glGetUniformLocation(program, "uCameraTex")
@@ -456,6 +452,8 @@ class GlPreviewRenderer(
         uTotalZoomLoc = GLES30.glGetUniformLocation(program, "uTotalZoom")
         uShowPipLoc = GLES30.glGetUniformLocation(program, "uShowPip")
         uTexelSizeLoc = GLES30.glGetUniformLocation(program, "uTexelSize")
+        uScreenScaleLoc = GLES30.glGetUniformLocation(program, "uScreenScale")
+        uBlurSamplesLoc = GLES30.glGetUniformLocation(program, "uBlurSamples")
 
         val textures = IntArray(2)
         GLES30.glGenTextures(2, textures, 0)
@@ -554,14 +552,34 @@ class GlPreviewRenderer(
         cb(bins)
     }
 
-    private fun compileShader(type: Int, src: String): Int {
-        val shader = GLES30.glCreateShader(type)
-        GLES30.glShaderSource(shader, src)
-        GLES30.glCompileShader(shader)
-        return shader
-    }
-
     companion object {
+        /** Fewer than for photos, because the preview has to keep up with the camera. */
+        private const val PREVIEW_BLUR_SAMPLES = 12
+
+        /** Links the shared vertex shader with [fragmentSource] in the current GL context. */
+        internal fun linkProgram(fragmentSource: String): Int {
+            val shaders = listOf(
+                GLES30.GL_VERTEX_SHADER to VERTEX_SHADER,
+                GLES30.GL_FRAGMENT_SHADER to fragmentSource,
+            ).map { (type, source) ->
+                GLES30.glCreateShader(type).also {
+                    GLES30.glShaderSource(it, source)
+                    GLES30.glCompileShader(it)
+                }
+            }
+            val program = GLES30.glCreateProgram()
+            shaders.forEach { GLES30.glAttachShader(program, it) }
+            GLES30.glLinkProgram(program)
+            val linked = IntArray(1)
+            GLES30.glGetProgramiv(program, GLES30.GL_LINK_STATUS, linked, 0)
+            check(linked[0] == GLES30.GL_TRUE) {
+                "Camera shader failed: " + shaders.joinToString { GLES30.glGetShaderInfoLog(it) } +
+                    GLES30.glGetProgramInfoLog(program)
+            }
+            shaders.forEach { GLES30.glDeleteShader(it) }
+            return program
+        }
+
         private const val VERTEX_SHADER = """#version 300 es
 layout(location = 0) in vec2 aPos;
 layout(location = 1) in vec2 aTexCoord;
@@ -598,9 +616,11 @@ uniform float uFrameAspect;
 uniform float uOutputAspect;
 uniform float uTotalZoom;
 uniform float uShowPip;
-uniform vec2 uTexelSize;
-in vec2 vTexCoord;
-in vec2 vScreenCoord;
+uniform highp vec2 uTexelSize;
+uniform vec2 uScreenScale;
+uniform int uBlurSamples;
+in highp vec2 vTexCoord;
+in highp vec2 vScreenCoord;
 out vec4 fragColor;
 
 float luma(vec3 c) {
@@ -655,25 +675,22 @@ void main() {
   vec3 color = base.rgb;
 
   if (uPortraitBokeh > 0.5) {
-    float dist = distance(vScreenCoord, uFocusCenter);
+    float dist = distance((vScreenCoord - 0.5) * uScreenScale + 0.5, uFocusCenter);
     float blurAmount = smoothstep(0.18, 0.48, dist);
     if (blurAmount > 0.01) {
-      vec2 stepUv = uTexelSize * (4.5 * blurAmount);
+      // An even spiral of samples gives a round, soft blur without visible copies.
       vec3 acc = color;
-      acc += texture(uCameraTex, vTexCoord + vec2(stepUv.x, 0.0)).rgb;
-      acc += texture(uCameraTex, vTexCoord - vec2(stepUv.x, 0.0)).rgb;
-      acc += texture(uCameraTex, vTexCoord + vec2(0.0, stepUv.y)).rgb;
-      acc += texture(uCameraTex, vTexCoord - vec2(0.0, stepUv.y)).rgb;
-      acc += texture(uCameraTex, vTexCoord + vec2(stepUv.x, stepUv.y)).rgb;
-      acc += texture(uCameraTex, vTexCoord - vec2(stepUv.x, stepUv.y)).rgb;
-      acc += texture(uCameraTex, vTexCoord + vec2(stepUv.x, -stepUv.y)).rgb;
-      acc += texture(uCameraTex, vTexCoord - vec2(stepUv.x, -stepUv.y)).rgb;
-      color = mix(color, acc / 9.0, blurAmount);
+      for (int i = 1; i <= uBlurSamples; i++) {
+        highp float angle = float(i) * 2.39996;
+        highp float radius = 12.0 * blurAmount * sqrt(float(i) / float(uBlurSamples));
+        acc += texture(uCameraTex, vTexCoord + vec2(cos(angle), sin(angle)) * radius * uTexelSize).rgb;
+      }
+      color = acc / float(uBlurSamples + 1);
     }
   }
 
   if (uBeautyLevel > 0.01) {
-    vec2 bStep = uTexelSize * 2.2;
+    highp vec2 bStep = uTexelSize * 2.2;
     vec3 s0 = texture(uCameraTex, vTexCoord + vec2(bStep.x, 0.0)).rgb;
     vec3 s1 = texture(uCameraTex, vTexCoord - vec2(bStep.x, 0.0)).rgb;
     vec3 s2 = texture(uCameraTex, vTexCoord + vec2(0.0, bStep.y)).rgb;
@@ -689,7 +706,10 @@ void main() {
   }
 
   if (uLutIntensity > 0.001) {
-    vec3 graded = texture(uLutTex, clamp(color, 0.0, 1.0)).rgb;
+    // The table's first and last entries sit half a texel in from the edges.
+    float lutSize = float(textureSize(uLutTex, 0).x);
+    vec3 at = (clamp(color, 0.0, 1.0) * (lutSize - 1.0) + 0.5) / lutSize;
+    vec3 graded = texture(uLutTex, at).rgb;
     color = mix(color, graded, uLutIntensity);
   }
   if (uFocusPeaking > 0.5) {
@@ -728,5 +748,10 @@ void main() {
   fragColor = vec4(color, 1.0);
 }
 """
+
+        /** The same effects for an ordinary picture instead of a camera stream. */
+        internal val PHOTO_FRAGMENT_SHADER = FRAGMENT_SHADER
+            .replace("#extension GL_OES_EGL_image_external_essl3 : require\n", "")
+            .replace("samplerExternalOES", "sampler2D")
     }
 }

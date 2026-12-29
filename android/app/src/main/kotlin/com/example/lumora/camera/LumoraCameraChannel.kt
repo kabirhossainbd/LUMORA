@@ -435,6 +435,8 @@ class LumoraCameraChannel(
                                 !name.endsWith("_preview_tmp.jpg") &&
                                 !name.endsWith("_processed.jpg") &&
                                 !name.endsWith("_thumb.jpg") &&
+                                // Covers from older versions, which did not name their video.
+                                !name.startsWith("lumora_thumb_") &&
                                 (name.endsWith(".jpg") || name.endsWith(".dng") || name.endsWith(".mp4"))
                         }
                         ?.sortedByDescending { it.lastModified() }
@@ -445,6 +447,7 @@ class LumoraCameraChannel(
                         val thumb = if (isVid) {
                             File(f.parentFile, "${f.nameWithoutExtension}_thumb.jpg")
                                 .takeIf { it.exists() }?.absolutePath
+                                ?: engine.extractVideoThumbnail(f.absolutePath)
                         } else {
                             null
                         }
@@ -518,8 +521,11 @@ class LumoraCameraChannel(
             if (scaled !== bmp) bmp.recycle()
             bmp = scaled
         }
-        if (rotationTurns != 0) {
-            val mat = android.graphics.Matrix().apply { postRotate(90f * rotationTurns) }
+        // The decoder ignores the rotation that cameras store beside the pixels.
+        val exif = runCatching { android.media.ExifInterface(originalPath) }.getOrNull()
+        val degrees = 90 * rotationTurns + (exif?.let(PhotoEffects::rotationDegrees) ?: 0)
+        if (degrees % 360 != 0) {
+            val mat = android.graphics.Matrix().apply { postRotate(degrees.toFloat()) }
             val rotated = android.graphics.Bitmap.createBitmap(
                 bmp, 0, 0, bmp.width, bmp.height, mat, true,
             )
@@ -565,6 +571,9 @@ class LumoraCameraChannel(
             outBmp.compress(Bitmap.CompressFormat.JPEG, if (maxEdge > 0) 88 else 95, out)
         }
         outBmp.recycle()
+        if (maxEdge <= 0 && exif != null) {
+            PhotoEffects.copyMetadata(exif, processedFile.absolutePath, w, h)
+        }
 
         val sidecarFile = File(origFile.parentFile, "${baseName}.lumora.json")
         if (maxEdge <= 0) {

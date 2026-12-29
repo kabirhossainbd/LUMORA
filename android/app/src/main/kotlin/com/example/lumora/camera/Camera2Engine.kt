@@ -99,11 +99,27 @@ class Camera2Engine(
     var onHistogramSample: ((FloatArray) -> Unit)? = null
     var onAudioLevel: ((Float) -> Unit)? = null
 
-    @Volatile
-    private var activeFrameAspect: Float = 0f
+    /** Effects the user switched on. Kept here because every camera start makes a new renderer. */
+    private data class Effects(
+        val lutCube: String? = null,
+        val lutIntensity: Float = 0f,
+        val focusPeaking: Boolean = false,
+        val zebras: Boolean = false,
+        val falseColor: Boolean = false,
+        val histogram: Boolean = false,
+        val portraitBlur: Boolean = false,
+        val beauty: Float = 0f,
+        val focusX: Float = 0.5f,
+        val focusY: Float = 0.5f,
+        val frameAspect: Float = 0f,
+    )
 
     @Volatile
-    private var activeTotalZoom: Float = 1f
+    private var effects = Effects()
+
+    /** Zoom done by the preview shader on top of the camera's own. */
+    @Volatile
+    private var previewZoom: Float = 1f
 
     private var pendingIso: Int? = null
     private var pendingExposureNs: Long? = null
@@ -192,6 +208,15 @@ class Camera2Engine(
         val previewSurface = glRenderer.initializeAndGetInputSurface()
         this.previewSurface = previewSurface
         previewInputSize = chosenSize
+        previewZoom = 1f
+        with(effects) {
+            glRenderer.updateLut(lutCube, lutIntensity)
+            glRenderer.setAssists(focusPeaking, zebras, falseColor, histogram)
+            glRenderer.setPortraitBokeh(portraitBlur)
+            glRenderer.setBeautyLevel(beauty)
+            glRenderer.setFocusCenter(focusX, focusY)
+            glRenderer.setFrameAspect(frameAspect)
+        }
 
         val jpegSizes = map?.getOutputSizes(ImageFormat.JPEG)
         val previewRatio = chosenSize.width.toDouble() / chosenSize.height.toDouble()
@@ -484,6 +509,7 @@ class Camera2Engine(
     }
 
     fun setLut(cubeText: String?, intensity: Float) {
+        effects = effects.copy(lutCube = cubeText, lutIntensity = intensity)
         renderer?.updateLut(cubeText, intensity)
     }
 
@@ -493,19 +519,27 @@ class Camera2Engine(
         falseColor: Boolean = false,
         histogram: Boolean = false,
     ) {
+        effects = effects.copy(
+            focusPeaking = focusPeaking,
+            zebras = zebras,
+            falseColor = falseColor,
+            histogram = histogram,
+        )
         renderer?.setAssists(focusPeaking, zebras, falseColor, histogram)
     }
 
     fun setPortraitBokeh(enabled: Boolean) {
+        effects = effects.copy(portraitBlur = enabled)
         renderer?.setPortraitBokeh(enabled)
     }
 
     fun setBeautyLevel(level: Float) {
+        effects = effects.copy(beauty = level.coerceIn(0f, 1f))
         renderer?.setBeautyLevel(level)
     }
 
     fun setFrameAspect(aspect: Float) {
-        activeFrameAspect = aspect
+        effects = effects.copy(frameAspect = aspect)
         renderer?.setFrameAspect(aspect)
     }
 
@@ -587,7 +621,6 @@ class Camera2Engine(
 
     fun setZoom(zoom: Float) {
         val totalZoom = zoom.coerceIn(1f, 50f)
-        activeTotalZoom = totalZoom
         val chars = activeCharacteristics
         val maxHwZoom = chars?.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
 
@@ -602,6 +635,7 @@ class Camera2Engine(
             hwZoom = 1f
             gpuZoom = totalZoom
         }
+        previewZoom = gpuZoom
         renderer?.setZoomState(digital = gpuZoom, total = totalZoom)
 
         cameraHandler.post {
@@ -630,6 +664,10 @@ class Camera2Engine(
     }
 
     fun setFocusPoint(normX: Float, normY: Float) {
+        effects = effects.copy(
+            focusX = normX.coerceIn(0f, 1f),
+            focusY = normY.coerceIn(0f, 1f),
+        )
         renderer?.setFocusCenter(normX, normY)
         cameraHandler.post {
             val session = captureSession ?: return@post
@@ -642,14 +680,21 @@ class Camera2Engine(
             val maxAeRegions = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE) ?: 0
             if (maxAfRegions <= 0 && maxAeRegions <= 0) return@post
 
-            val x = (normX.coerceIn(0f, 1f) * activeArray.width()).toInt()
-            val y = (normY.coerceIn(0f, 1f) * activeArray.height()).toInt()
-            val half = (minOf(activeArray.width(), activeArray.height()) * 0.08f).toInt().coerceAtLeast(32)
-            val rect = android.graphics.Rect(
-                (x - half).coerceIn(0, activeArray.width() - 1),
-                (y - half).coerceIn(0, activeArray.height() - 1),
-                (x + half).coerceIn(1, activeArray.width()),
-                (y + half).coerceIn(1, activeArray.height()),
+            // With CONTROL_ZOOM_RATIO the array already means the zoomed picture. Older versions
+            // zoom with a crop region, and positions stay relative to the whole sensor.
+            val visible = builder.get(CaptureRequest.SCALER_CROP_REGION)
+                ?.takeIf { Build.VERSION.SDK_INT < Build.VERSION_CODES.R }
+                ?: android.graphics.Rect(0, 0, activeArray.width(), activeArray.height())
+            val rect = FocusMapper.region(
+                x = normX,
+                y = normY,
+                visible = visible,
+                streamWidth = previewInputSize.width,
+                streamHeight = previewInputSize.height,
+                sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90,
+                mirrored = chars.get(CameraCharacteristics.LENS_FACING) ==
+                    CameraCharacteristics.LENS_FACING_FRONT,
+                previewZoom = previewZoom,
             )
             val region = arrayOf(MeteringRectangle(rect, MeteringRectangle.METERING_WEIGHT_MAX - 1))
 
@@ -693,7 +738,8 @@ class Camera2Engine(
             val latch = CountDownLatch(3)
             var dngResult: TotalCaptureResult? = null
             var savedRawFile: File? = null
-            var savedJpegFile: File? = null
+            var jpegBytes: ByteArray? = null
+            val look = currentLook(chars)
             var imgW = 0
             var imgH = 0
             var capturedRawImage: android.media.Image? = null
@@ -731,11 +777,7 @@ class Camera2Engine(
                     val buffer = it.planes[0].buffer
                     val bytes = ByteArray(buffer.remaining())
                     buffer.get(bytes)
-                    imgW = it.width
-                    imgH = it.height
-                    val jpgFile = File(context.filesDir, "lumora_${System.currentTimeMillis()}.jpg")
-                    jpgFile.writeBytes(bytes)
-                    savedJpegFile = jpgFile
+                    jpegBytes = bytes
                 }
                 latch.countDown()
             }, cameraHandler)
@@ -767,15 +809,15 @@ class Camera2Engine(
             Thread {
                 latch.await(6, TimeUnit.SECONDS)
                 val rawFile = savedRawFile
-                val jpgFile = savedJpegFile
-                if (rawFile != null || jpgFile != null) {
-                    val primary = jpgFile ?: rawFile!!
+                val photo = jpegBytes?.let { savePhoto(it, look) }
+                if (rawFile != null || photo != null) {
+                    val primary = photo?.file ?: rawFile!!
                     onCaptured(
                         buildMap {
                             put("originalPath", primary.absolutePath)
                             if (rawFile != null) put("rawPath", rawFile.absolutePath)
-                            put("width", imgW)
-                            put("height", imgH)
+                            put("width", photo?.width ?: imgW)
+                            put("height", photo?.height ?: imgH)
                         },
                     )
                 } else {
@@ -787,41 +829,14 @@ class Camera2Engine(
         }
 
         val latch = CountDownLatch(1)
-        var savedFile: File? = null
-        var imgW = 0
-        var imgH = 0
+        var jpegBytes: ByteArray? = null
+        val look = currentLook(chars)
 
         reader.setOnImageAvailableListener({ r ->
             val image = r.acquireLatestImage() ?: return@setOnImageAvailableListener
             image.use {
                 val buffer = it.planes[0].buffer
-                val bytes = ByteArray(buffer.remaining())
-                buffer.get(bytes)
-                val outFile = File(context.filesDir, "lumora_${System.currentTimeMillis()}.jpg")
-                if (activeFrameAspect > 0.05f || activeTotalZoom >= 2.8f) {
-                    val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    if (bmp != null) {
-                        val gpuZoomCrop = if (activeTotalZoom >= 2.8f) activeTotalZoom else 1f
-                        val cropped = applyFrameAndZoomCrop(bmp, activeFrameAspect, gpuZoomCrop)
-                        imgW = cropped.width
-                        imgH = cropped.height
-                        FileOutputStream(outFile).use { fos ->
-                            cropped.compress(android.graphics.Bitmap.CompressFormat.JPEG, 96, fos)
-                        }
-                        copyExifMetadata(bytes, outFile.absolutePath, imgW, imgH)
-                        if (cropped !== bmp) cropped.recycle()
-                        bmp.recycle()
-                    } else {
-                        imgW = it.width
-                        imgH = it.height
-                        outFile.writeBytes(bytes)
-                    }
-                } else {
-                    imgW = it.width
-                    imgH = it.height
-                    outFile.writeBytes(bytes)
-                }
-                savedFile = outFile
+                jpegBytes = ByteArray(buffer.remaining()).also(buffer::get)
             }
             latch.countDown()
         }, cameraHandler)
@@ -842,15 +857,12 @@ class Camera2Engine(
 
         Thread {
             latch.await(5, TimeUnit.SECONDS)
-            val file = savedFile
-            if (file != null) {
-                onCaptured(
-                    mapOf(
-                        "originalPath" to file.absolutePath,
-                        "width" to imgW,
-                        "height" to imgH,
-                    ),
-                )
+            val bytes = jpegBytes
+            if (bytes != null) {
+                // Off the camera thread: effects on a full-size photo take a moment.
+                runCatching { savePhoto(bytes, look) }
+                    .onSuccess { onCaptured(it.payload) }
+                    .onFailure { onError("CAPTURE_ERROR", it.message ?: "Failed to save photo.") }
             } else {
                 onError("CAPTURE_TIMEOUT", "Timed out waiting for still image.")
             }
@@ -878,6 +890,7 @@ class Camera2Engine(
         val frameCount = count.coerceIn(2, 5)
         val latch = CountDownLatch(frameCount)
         val capturedJpegs = mutableListOf<ByteArray>()
+        val look = currentLook(chars)
         val listLock = Any()
 
         reader.setOnImageAvailableListener({ r ->
@@ -936,12 +949,7 @@ class Camera2Engine(
                 return@Thread
             }
             runCatching {
-                val opts = android.graphics.BitmapFactory.Options().apply {
-                    inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
-                }
-                val bitmaps = framesCopy.mapNotNull {
-                    android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size, opts)
-                }
+                val bitmaps = framesCopy.mapNotNull(PhotoEffects::decodeUpright)
                 if (bitmaps.isEmpty()) throw IllegalStateException("Failed to decode burst frames.")
                 val w = bitmaps[0].width
                 val h = bitmaps[0].height
@@ -974,16 +982,7 @@ class Camera2Engine(
                 )
                 outBmp.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(outBytes))
                 val outFile = File(context.filesDir, "lumora_${mode}_${System.currentTimeMillis()}.jpg")
-                FileOutputStream(outFile).use { fos ->
-                    outBmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 96, fos)
-                }
-                outBmp.recycle()
-                copyExifMetadata(framesCopy[0], outFile.absolutePath, w, h)
-                mapOf(
-                    "originalPath" to outFile.absolutePath,
-                    "width" to w,
-                    "height" to h,
-                )
+                writeJpeg(PhotoEffects.apply(outBmp, look), outFile, framesCopy[0]).payload
             }.onSuccess { payload ->
                 onCaptured(payload)
             }.onFailure { err ->
@@ -1015,6 +1014,13 @@ class Camera2Engine(
             }
             pb.get(CaptureRequest.CONTROL_AE_LOCK)?.let {
                 target.set(CaptureRequest.CONTROL_AE_LOCK, it)
+            }
+            // Without these the photo would be exposed for the whole scene, not for the tap.
+            pb.get(CaptureRequest.CONTROL_AE_REGIONS)?.let {
+                target.set(CaptureRequest.CONTROL_AE_REGIONS, it)
+            }
+            pb.get(CaptureRequest.CONTROL_AF_REGIONS)?.let {
+                target.set(CaptureRequest.CONTROL_AF_REGIONS, it)
             }
             pb.get(CaptureRequest.CONTROL_AF_MODE)?.let {
                 target.set(CaptureRequest.CONTROL_AF_MODE, it)
@@ -1050,37 +1056,70 @@ class Camera2Engine(
         }
     }
 
-    private fun copyExifMetadata(
-        rawBytes: ByteArray,
-        destPath: String,
-        newWidth: Int,
-        newHeight: Int,
-    ) {
-        runCatching {
-            val src = ExifInterface(ByteArrayInputStream(rawBytes))
-            val dst = ExifInterface(destPath)
-            val tags = arrayOf(
-                ExifInterface.TAG_MAKE,
-                ExifInterface.TAG_MODEL,
-                ExifInterface.TAG_DATETIME,
-                ExifInterface.TAG_DATETIME_ORIGINAL,
-                ExifInterface.TAG_EXPOSURE_TIME,
-                ExifInterface.TAG_F_NUMBER,
-                ExifInterface.TAG_ISO_SPEED_RATINGS,
-                ExifInterface.TAG_FOCAL_LENGTH,
-                ExifInterface.TAG_WHITE_BALANCE,
-                ExifInterface.TAG_FLASH,
-                ExifInterface.TAG_APERTURE_VALUE,
-                ExifInterface.TAG_SHUTTER_SPEED_VALUE,
+    private class SavedPhoto(val file: File, val width: Int, val height: Int) {
+        val payload: Map<String, Any>
+            get() = mapOf(
+                "originalPath" to file.absolutePath,
+                "width" to width,
+                "height" to height,
             )
-            for (tag in tags) {
-                src.getAttribute(tag)?.let { dst.setAttribute(tag, it) }
+    }
+
+    /** The effects the preview shows now, in photo positions. */
+    private fun currentLook(chars: CameraCharacteristics): PhotoLook {
+        val now = effects
+        // Android mirrors the front camera preview but not the photo.
+        val mirrored = chars.get(CameraCharacteristics.LENS_FACING) ==
+            CameraCharacteristics.LENS_FACING_FRONT
+        return PhotoLook(
+            beauty = now.beauty,
+            portraitBlur = now.portraitBlur,
+            focusX = if (mirrored) 1f - now.focusX else now.focusX,
+            focusY = now.focusY,
+            frameAspect = now.frameAspect,
+            zoom = previewZoom,
+            previewAspect = activeWidth.toFloat() / maxOf(1, activeHeight),
+        )
+    }
+
+    /** Saves a camera JPEG with [look]. If the effects fail, the untouched photo is kept. */
+    private fun savePhoto(jpeg: ByteArray, look: PhotoLook): SavedPhoto {
+        val file = File(context.filesDir, "lumora_${System.currentTimeMillis()}.jpg")
+        if (look.isNeeded) {
+            try {
+                val bitmap = checkNotNull(PhotoEffects.decodeUpright(jpeg)) { "Unreadable JPEG." }
+                return writeJpeg(PhotoEffects.apply(bitmap, look), file, jpeg)
+            } catch (err: Throwable) {
+                // Includes running out of memory on very large photos.
+                Log.e(TAG, "Photo effects failed; keeping the plain photo", err)
             }
-            dst.setAttribute(ExifInterface.TAG_IMAGE_WIDTH, newWidth.toString())
-            dst.setAttribute(ExifInterface.TAG_IMAGE_LENGTH, newHeight.toString())
-            dst.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
-            dst.saveAttributes()
         }
+        file.writeBytes(jpeg)
+        val size = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, size)
+        val sideways = PhotoEffects.rotationDegrees(jpeg) % 180 != 0
+        return SavedPhoto(
+            file,
+            if (sideways) size.outHeight else size.outWidth,
+            if (sideways) size.outWidth else size.outHeight,
+        )
+    }
+
+    private fun writeJpeg(
+        bitmap: android.graphics.Bitmap,
+        file: File,
+        metadataSource: ByteArray,
+    ): SavedPhoto {
+        val saved = SavedPhoto(file, bitmap.width, bitmap.height)
+        FileOutputStream(file).use {
+            bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 96, it)
+        }
+        bitmap.recycle()
+        PhotoEffects.copyMetadata(
+            ExifInterface(ByteArrayInputStream(metadataSource)),
+            file.absolutePath, saved.width, saved.height,
+        )
+        return saved
     }
 
     fun startRecording(
@@ -1364,7 +1403,7 @@ class Camera2Engine(
         synchronized(recordLock) { interruptedRecording = saved }
     }
 
-    private fun extractVideoThumbnail(videoPath: String): String? {
+    fun extractVideoThumbnail(videoPath: String): String? {
         if (videoPath.isEmpty() || !File(videoPath).exists()) return null
         val retriever = android.media.MediaMetadataRetriever()
         return try {
@@ -1384,7 +1423,7 @@ class Camera2Engine(
             } else {
                 frame
             }
-            val thumbFile = File(context.filesDir, "lumora_thumb_${System.currentTimeMillis()}.jpg")
+            val thumbFile = File(videoPath.removeSuffix(".mp4") + "_thumb.jpg")
             FileOutputStream(thumbFile).use { fos ->
                 scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, fos)
             }
@@ -1419,39 +1458,6 @@ class Camera2Engine(
         previewBuilder = null
         recordingFps = null
         recordingUsesOwnSession = false
-    }
-
-    private fun applyFrameAndZoomCrop(
-        src: android.graphics.Bitmap,
-        targetAspect: Float,
-        zoomFactor: Float,
-    ): android.graphics.Bitmap {
-        var working = src
-        if (zoomFactor > 1.05f) {
-            val zw = (working.width / zoomFactor).toInt().coerceIn(2, working.width)
-            val zh = (working.height / zoomFactor).toInt().coerceIn(2, working.height)
-            val zx = (working.width - zw) / 2
-            val zy = (working.height - zh) / 2
-            working = android.graphics.Bitmap.createBitmap(working, zx, zy, zw, zh)
-        }
-        if (targetAspect > 0.05f) {
-            val curAspect = working.width.toFloat() / maxOf(1, working.height).toFloat()
-            val cropW: Int
-            val cropH: Int
-            if (curAspect > targetAspect) {
-                cropH = working.height
-                cropW = (cropH * targetAspect).toInt().coerceIn(1, working.width)
-            } else {
-                cropW = working.width
-                cropH = (cropW / targetAspect).toInt().coerceIn(1, working.height)
-            }
-            val left = (working.width - cropW) / 2
-            val top = (working.height - cropH) / 2
-            val aspectCropped = android.graphics.Bitmap.createBitmap(working, left, top, cropW, cropH)
-            if (working !== src) working.recycle()
-            working = aspectCropped
-        }
-        return working
     }
 
     fun dispose() {

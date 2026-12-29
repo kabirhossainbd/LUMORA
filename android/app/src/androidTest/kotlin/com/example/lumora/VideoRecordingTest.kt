@@ -99,6 +99,187 @@ class VideoRecordingTest {
         assertTrue(problems.joinToString("\n"), problems.isEmpty())
     }
 
+    /** Effects are set once, on the first camera. Every later camera and photo must follow them. */
+    @Test
+    fun effectsReachPhotosAndSurviveACameraSwitch() {
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val cameras = listOf(CameraCharacteristics.LENS_FACING_BACK, CameraCharacteristics.LENS_FACING_FRONT)
+            .mapNotNull { facing ->
+                manager.cameraIdList.firstOrNull {
+                    manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == facing
+                }
+            }
+        val engine = Camera2Engine(context, registry())
+        try {
+            for ((index, id) in cameras.withIndex()) {
+                startPreview(engine, id)
+                Thread.sleep(1200)
+                if (index == 0) {
+                    val plain = takePhoto(engine)
+                    assertTrue("plain photo is not square", plain.width != plain.height)
+                    engine.setFrameAspect(1f)
+                    engine.setBeautyLevel(0.8f)
+                    engine.setPortraitBokeh(true)
+                }
+                val started = System.nanoTime()
+                val photo = takePhoto(engine)
+                Log.i(TAG, "camera $id: ${photo.width}x${photo.height} photo with effects in " +
+                    "${(System.nanoTime() - started) / 1_000_000} ms; detail middle " +
+                    "${detail(photo, 0.5f)}, corner ${detail(photo, 0.06f)}")
+                assertEquals("camera $id photo is square", photo.width, photo.height)
+
+                // The square frame shows as black bars in the live picture too.
+                start(engine, Size(1280, 720), 30, "avc")
+                Thread.sleep(3000)
+                val path = stop(engine)["path"] as String
+                files += path
+                Log.i(TAG, "camera $id with effects: ${inspect(path)}")
+                val retriever = MediaMetadataRetriever()
+                val frame = try {
+                    retriever.setDataSource(path)
+                    retriever.getFrameAtTime(500_000)!!
+                } finally {
+                    retriever.release()
+                }
+                for (x in listOf(0.2f, 0.5f, 0.8f)) {
+                    val bar = frame.getPixel((frame.width * x).toInt(), frame.height / 20)
+                    assertTrue(
+                        "camera $id bar: ${Integer.toHexString(bar)}",
+                        maxOf(Color.red(bar), Color.green(bar), Color.blue(bar)) < 24,
+                    )
+                }
+                engine.stopPreview()
+            }
+        } finally {
+            engine.dispose()
+        }
+    }
+
+    /**
+     * Taps all over the preview and reads how each photo was exposed: bright spots need less
+     * light than dark ones. Only the right mapping makes that match the picture, so turned and
+     * mirrored versions of the picture must match worse. Needs a scene with light and shade.
+     */
+    @Test
+    fun tapsMeterThePlaceThatWasTapped() {
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val seen = mutableSetOf<Int>()
+        val failures = mutableListOf<String>()
+        var judged = 0
+        for (id in manager.cameraIdList) {
+            val facing = manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING)
+            if (facing == null || !seen.add(facing)) continue
+            val engine = Camera2Engine(context, registry())
+            try {
+                startPreview(engine, id)
+                Thread.sleep(1500)
+                // The video shows exactly what the preview shows, mirrored or not.
+                start(engine, Size(1280, 720), 30, "avc")
+                Thread.sleep(1000)
+                val path = stop(engine)["path"] as String
+                files += path
+                val retriever = MediaMetadataRetriever()
+                val frame = try {
+                    retriever.setDataSource(path)
+                    retriever.getFrameAtTime(500_000)!!
+                } finally {
+                    retriever.release()
+                }
+                Thread.sleep(800)
+
+                val steps = listOf(0.14f, 0.38f, 0.62f, 0.86f)
+                val taps = steps.flatMap { y -> steps.map { x -> x to y } }
+                val light = taps.map { (x, y) ->
+                    engine.setFocusPoint(x, y)
+                    Thread.sleep(1100)
+                    takePhoto(engine).recycle()
+                    val exif = android.media.ExifInterface(files.last())
+                    val time = exif.getAttributeDouble(android.media.ExifInterface.TAG_EXPOSURE_TIME, 0.0)
+                    val iso = exif.getAttributeInt(android.media.ExifInterface.TAG_ISO_SPEED_RATINGS, 0)
+                    Math.log(maxOf(time * iso, 1e-6)) / Math.log(2.0)
+                }
+                fun match(place: (Float, Float) -> Pair<Float, Float>) = -correlation(
+                    taps.map { (x, y) -> place(x, y).let { brightness(frame, it.first, it.second) } },
+                    light,
+                )
+                val right = match { x, y -> x to y }
+                val wrong = mapOf(
+                    "mirrored" to match { x, y -> 1 - x to y },
+                    "upside down" to match { x, y -> x to 1 - y },
+                    "turned 180" to match { x, y -> 1 - x to 1 - y },
+                    "turned 90" to match { x, y -> y to 1 - x },
+                    "turned 270" to match { x, y -> 1 - y to x },
+                    "swapped" to match { x, y -> y to x },
+                )
+                val range = light.max() - light.min()
+                val report = "camera $id taps: match $right, wrong mappings $wrong, " +
+                    "exposure range $range stops, brightness " +
+                    taps.map { (x, y) -> "%.1f".format(brightness(frame, x, y)) }
+                Log.i(TAG, report)
+                if (range > 0.7) {
+                    judged++
+                    if (right < 0.6 || right <= wrong.values.max()) failures += report
+                }
+            } finally {
+                engine.dispose()
+            }
+        }
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
+        org.junit.Assume.assumeTrue("The scene is too even to judge.", judged > 0)
+    }
+
+    /** Average brightness around a place in the picture, in stops. */
+    private fun brightness(frame: android.graphics.Bitmap, x: Float, y: Float): Double {
+        val half = (minOf(frame.width, frame.height) * 0.08f).toInt()
+        val cx = (x * frame.width).toInt().coerceIn(half, frame.width - half - 1)
+        val cy = (y * frame.height).toInt().coerceIn(half, frame.height - half - 1)
+        var sum = 0.0
+        var count = 0
+        for (py in cy - half..cy + half step 4) for (px in cx - half..cx + half step 4) {
+            sum += Math.pow(Color.green(frame.getPixel(px, py)) / 255.0, 2.2)
+            count++
+        }
+        return Math.log(maxOf(sum / count, 1e-4)) / Math.log(2.0)
+    }
+
+    private fun correlation(a: List<Double>, b: List<Double>): Double {
+        val (ma, mb) = a.average() to b.average()
+        val top = a.zip(b).sumOf { (x, y) -> (x - ma) * (y - mb) }
+        val bottom = Math.sqrt(a.sumOf { (it - ma) * (it - ma) } * b.sumOf { (it - mb) * (it - mb) })
+        return if (bottom < 1e-9) 0.0 else top / bottom
+    }
+
+    private fun takePhoto(engine: Camera2Engine): android.graphics.Bitmap {
+        var path: String? = null
+        await("photo") { done ->
+            engine.capturePhoto(
+                onCaptured = {
+                    path = it["originalPath"] as String
+                    files += path!!
+                    done(null)
+                },
+                onError = { code, msg -> done("$code $msg") },
+            )
+        }
+        return android.graphics.BitmapFactory.decodeFile(path)
+    }
+
+    /** Average brightness step between neighbouring pixels around ([at], [at]). */
+    private fun detail(photo: android.graphics.Bitmap, at: Float): Float {
+        val size = 100
+        // Small photos leave no room for a whole patch around a point near the corner.
+        val left = ((photo.width * at).toInt() - size / 2).coerceAtLeast(0)
+        val top = ((photo.height * at).toInt() - size / 2).coerceAtLeast(0)
+        var sum = 0
+        for (y in 0 until size) for (x in 0 until size) {
+            sum += abs(
+                Color.green(photo.getPixel(left + x, top + y)) -
+                    Color.green(photo.getPixel(left + x + 1, top + y)),
+            )
+        }
+        return sum.toFloat() / (size * size)
+    }
+
     @Test
     fun recordingCanRestartImmediately() {
         val engine = Camera2Engine(context, registry())
@@ -198,7 +379,9 @@ class VideoRecordingTest {
 
             start(engine, Size(1920, 1080), 30, "avc")
             Thread.sleep(1500)
-            assertTrue(inspect(stop(engine)["path"] as String).frames > 20)
+            // The emulator manages about 8 frames per second at this size.
+            val frames = inspect(stop(engine)["path"] as String).frames
+            assertTrue("only $frames frames", frames > if (isEmulator) 5 else 20)
             assertPreviewRuns("after recording again")
         } finally {
             engine.dispose()
