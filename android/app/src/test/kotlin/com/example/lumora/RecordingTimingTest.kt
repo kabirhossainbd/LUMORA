@@ -4,6 +4,7 @@ import com.example.lumora.camera.AudioClock
 import com.example.lumora.camera.CameraClock
 import com.example.lumora.camera.FrameRateMeter
 import com.example.lumora.camera.RecordingTimeline
+import com.example.lumora.camera.RecoveryBackoff
 import com.example.lumora.camera.VideoProfiles
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -94,5 +95,13 @@ class RecordingTimingTest {
         assertFalse(VideoProfiles.durationAllows(33_333_333, 60))
         assertFalse(VideoProfiles.durationAllows(0, 60))
         assertTrue(VideoProfiles.durationAllows(0, 30))
+    }
+
+    @Test
+    fun recoveryWaitsLongerThenGivesUp() {
+        val delays = generateSequence(0) { it + 1 }.map(RecoveryBackoff::delayMs)
+            .takeWhile { it != null }.map { it!! }.toList()
+        assertEquals(listOf(300L, 600L, 1200L, 2000L), delays.take(4))
+        assertTrue(delays.size in 10..30 && delays.all { it <= 2000 })
     }
 }

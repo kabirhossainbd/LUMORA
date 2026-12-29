@@ -114,6 +114,21 @@ class ThermalMonitor(private val context: Context) : EventChannel.StreamHandler,
         }
     }
 
+    /** Reports "lost" or "recovered" when the system takes the camera away or gives it back. */
+    fun emitCameraState(state: String) {
+        mainHandler.post {
+            eventSink?.success(
+                mapOf(
+                    "type" to "thermal",
+                    "level" to lastLevel,
+                    "isThrottlingRecommended" to lastThrottle,
+                    "rollDeg" to smoothedRollDeg,
+                    "cameraState" to state,
+                ),
+            )
+        }
+    }
+
     fun emitHistogram(bins: FloatArray) {
         mainHandler.post {
             eventSink?.success(

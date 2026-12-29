@@ -22,6 +22,16 @@ class MainActivity : FlutterActivity() {
         )
     }
 
+    override fun onResume() {
+        super.onResume()
+        cameraChannel?.setForeground(true)
+    }
+
+    override fun onStop() {
+        cameraChannel?.setForeground(false)
+        super.onStop()
+    }
+
     private fun requestCameraAndMicPermissions(callback: (Map<String, Boolean>) -> Unit) {
         val camGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED

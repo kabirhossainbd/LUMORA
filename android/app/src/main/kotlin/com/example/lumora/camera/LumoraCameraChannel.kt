@@ -44,6 +44,7 @@ class LumoraCameraChannel(
         channel.setMethodCallHandler(this)
         telemetryChannel.setStreamHandler(thermalMonitor)
         engine.onHistogramSample = { bins -> thermalMonitor.emitHistogram(bins) }
+        engine.onCameraState = { state -> thermalMonitor.emitCameraState(state) }
         engine.onAudioLevel = { level -> thermalMonitor.emitAudioLevel(level) }
         LumoraNativeBridge.nativeRegisterEngine(engine)
     }
@@ -630,6 +631,8 @@ class LumoraCameraChannel(
         runCatching { playerTextureEntry?.release() }
         playerTextureEntry = null
     }
+
+    fun setForeground(visible: Boolean) = engine.setForeground(visible)
 
     fun dispose() {
         closeVideoTextureInternal()

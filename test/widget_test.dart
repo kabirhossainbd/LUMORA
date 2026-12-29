@@ -178,6 +178,39 @@ void main() {
     await tester.pumpAndSettle();
     expect(calls, contains('stopRecording'));
 
+    // Losing the camera saves the recording and shows a notice until it returns
+    Future<void> sendCameraState(String state) async {
+      await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .handlePlatformMessage(
+            LumoraCameraClient.telemetryChannelName,
+            const StandardMethodCodec().encodeSuccessEnvelope({
+              'level': 'nominal',
+              'isThrottlingRecommended': false,
+              'cameraState': state,
+            }),
+            (_) {},
+          );
+      await tester.pump();
+      await tester.pump();
+    }
+
+    int stops() => calls.where((c) => c == 'stopRecording').length;
+    final stopsBefore = stops();
+    await sendCameraState('lost');
+    expect(find.text('Reconnecting camera…'), findsOneWidget);
+    expect(stops(), stopsBefore);
+    await sendCameraState('recovered');
+
+    await tester.tap(find.byType(LumoraShutterButton));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('PAUSE'), findsOneWidget);
+    await sendCameraState('lost');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(stops(), stopsBefore + 1);
+    expect(find.text('PAUSE'), findsNothing);
+    await sendCameraState('recovered');
+    expect(find.text('Reconnecting camera…'), findsNothing);
+
     // Toggle inline Pro Wheel (unobstructed live view)
     await tester.tap(find.byTooltip('Pro Controls'));
     await tester.pumpAndSettle();
@@ -189,7 +222,7 @@ void main() {
     // Open Media sheet
     await tester.tap(find.byKey(const Key('media_library_button')));
     await tester.pumpAndSettle();
-    expect(find.text('Session Media (2)'), findsOneWidget);
+    expect(find.text('Session Media (3)'), findsOneWidget);
     await tester.tap(find.byIcon(Icons.close));
     await tester.pumpAndSettle();
 

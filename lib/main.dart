@@ -91,6 +91,9 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
   _CaptureMode _mode = _CaptureMode.photo;
   bool _isRecording = false;
   bool _recordingBusy = false;
+
+  /// True while the system holds the camera and the engine waits to reopen it.
+  bool _cameraLost = false;
   bool _showGrid = true;
   bool _captureRaw = false;
   bool _torchOn = false;
@@ -167,6 +170,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
         if (t.audioLevel != null) {
           _audioLevelNotifier.value = t.audioLevel!;
         }
+        if (t.cameraState != null) _onCameraState(t.cameraState!);
         if (t.level != _thermal.level ||
             t.isThrottlingRecommended != _thermal.isThrottlingRecommended) {
           setState(() => _thermal = t);
@@ -174,6 +178,14 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
       },
       onError: (_) {},
     );
+  }
+
+  void _onCameraState(String state) {
+    final lost = state == 'lost';
+    if (lost == _cameraLost) return;
+    setState(() => _cameraLost = lost);
+    // The engine already closed the file; stopping collects and saves it.
+    if (lost && _isRecording) unawaited(_toggleRecording());
   }
 
   Future<void> _loadSavedSessionMedia() async {
@@ -373,7 +385,10 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
         cameraId: cam.cameraId,
       );
       if (!mounted) return;
-      setState(() => _preview = session);
+      setState(() {
+        _preview = session;
+        _cameraLost = false;
+      });
     } on PlatformException catch (e) {
       if (!mounted) return;
       setState(() => _error = '${e.code}: ${e.message ?? 'Preview error'}');
@@ -833,6 +848,8 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
     } finally {
       _recordingBusy = false;
     }
+    // The camera can disappear while the start request is still in flight.
+    if (mounted && _cameraLost && _isRecording) await _toggleRecording();
   }
 
   Future<void> _togglePauseRecording() async {
@@ -1688,6 +1705,18 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                                     child: Texture(
                                       textureId: _preview!.textureId,
                                     ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          if (_cameraLost && _preview != null)
+                            const ColoredBox(
+                              color: Colors.black54,
+                              child: Center(
+                                child: Text(
+                                  'Reconnecting camera…',
+                                  style: TextStyle(
+                                    color: LumoraColors.textPrimary,
                                   ),
                                 ),
                               ),

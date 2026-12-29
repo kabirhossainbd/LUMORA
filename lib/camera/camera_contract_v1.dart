@@ -317,6 +317,7 @@ class ThermalTelemetry {
     this.rollDeg = 0.0,
     this.histogram,
     this.audioLevel,
+    this.cameraState,
   });
 
   factory ThermalTelemetry.fromMap(Map<Object?, Object?> map) {
@@ -331,6 +332,7 @@ class ThermalTelemetry {
           .map((n) => n.toDouble())
           .toList(growable: false),
       audioLevel: (map['audioLevel'] as num?)?.toDouble(),
+      cameraState: map['cameraState'] as String?,
     );
   }
 
@@ -339,6 +341,10 @@ class ThermalTelemetry {
   final double rollDeg;
   final List<double>? histogram;
   final double? audioLevel;
+
+  /// "lost" when the system takes the camera away, "recovered" once the
+  /// preview is running again on the same texture, otherwise null.
+  final String? cameraState;
 }
 
 class VideoTextureSession {

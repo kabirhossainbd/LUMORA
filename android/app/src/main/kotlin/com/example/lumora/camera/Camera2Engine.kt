@@ -82,6 +82,20 @@ class Camera2Engine(
     @Volatile
     private var sessionGeneration: Long = 0L
 
+    /** What is needed to reopen the camera behind the same preview texture. */
+    private var activeCameraId: String? = null
+    private val recovery = CameraRecovery(
+        context.getSystemService(Context.CAMERA_SERVICE) as CameraManager,
+        cameraHandler,
+        ::reopenCamera,
+    )
+
+    /** Raised whenever the camera is lost, so a recording that was starting is abandoned. */
+    private var cameraLossCount = 0
+
+    /** Receives "lost" when the system takes the camera away and "recovered" once it is back. */
+    var onCameraState: ((String) -> Unit)? = null
+
     var onHistogramSample: ((FloatArray) -> Unit)? = null
     var onAudioLevel: ((Float) -> Unit)? = null
 
@@ -137,6 +151,7 @@ class Camera2Engine(
 
         stopPreview()
         val generation = ++sessionGeneration
+        activeCameraId = cameraId
 
         val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
         val chars = try {
@@ -200,107 +215,151 @@ class Camera2Engine(
         }
         rawImageReader = rawReader
 
-        openCameraDevice(manager, cameraId, generation, previewSurface, reader, rawReader, entry.id(), outW, outH, onReady, onError)
+        openCameraDevice(
+            cameraId,
+            generation,
+            onReady = {
+                onReady(mapOf("textureId" to entry.id(), "width" to outW, "height" to outH))
+            },
+            onError = onError,
+        )
     }
 
+    /**
+     * Opens the camera onto the existing preview surfaces. Reports exactly one of [onReady]
+     * or [onError]; a failure after [onReady] starts recovery instead.
+     */
     @SuppressLint("MissingPermission")
     private fun openCameraDevice(
-        manager: CameraManager,
         cameraId: String,
         generation: Long,
-        previewSurface: android.view.Surface,
-        reader: ImageReader,
-        rawReader: ImageReader?,
-        textureId: Long,
-        width: Int,
-        height: Int,
-        onReady: (Map<String, Any>) -> Unit,
+        onReady: () -> Unit,
         onError: (String, String) -> Unit,
     ) {
+        var settled = false
+        var ready = false
+        val fail = { code: String, message: String ->
+            if (!settled) {
+                settled = true
+                onError(code, message)
+            }
+        }
+        val callback = object : CameraDevice.StateCallback() {
+            override fun onOpened(camera: CameraDevice) {
+                val surface = previewSurface
+                if (generation != sessionGeneration || settled || surface == null) {
+                    runCatching { camera.close() }
+                    fail("CAMERA_CLOSED", "Camera was closed.")
+                    return
+                }
+                cameraDevice = camera
+                val builder = try {
+                    createPreviewBuilder(camera, surface)
+                } catch (err: Throwable) {
+                    closeDevice(camera)
+                    fail("SESSION_FAILED", err.message ?: "Failed to create Camera2 session.")
+                    return
+                }
+                previewBuilder = builder
+                replaceSession(camera, builder, previewTargets(), generation) { error ->
+                    if (error != null) {
+                        closeDevice(camera)
+                        fail("SESSION_FAILED", error)
+                    } else if (!settled) {
+                        settled = true
+                        ready = true
+                        onReady()
+                    }
+                }
+            }
+
+            override fun onDisconnected(camera: CameraDevice) =
+                lost(camera, "CAMERA_DISCONNECTED", "The camera was taken by another app.")
+
+            override fun onError(camera: CameraDevice, error: Int) =
+                lost(camera, "CAMERA_ERROR", "CameraDevice error code $error")
+
+            private fun lost(camera: CameraDevice, code: String, message: String) {
+                if (ready) {
+                    handleCameraLost(camera, generation, message)
+                } else {
+                    closeDevice(camera)
+                    fail(code, message)
+                }
+            }
+        }
         try {
-            manager.openCamera(
-                cameraId,
-                object : CameraDevice.StateCallback() {
-                    override fun onOpened(camera: CameraDevice) {
-                        if (generation != sessionGeneration) {
-                            runCatching { camera.close() }
-                            return
-                        }
-                        cameraDevice = camera
-                        try {
-                            val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                                addTarget(previewSurface)
-                            }
-                            previewBuilder = builder
-                            val targets = buildList {
-                                add(previewSurface)
-                                add(reader.surface)
-                                if (rawReader != null) add(rawReader.surface)
-                            }
-                            @Suppress("DEPRECATION")
-                            camera.createCaptureSession(
-                                targets,
-                                object : CameraCaptureSession.StateCallback() {
-                                    override fun onConfigured(session: CameraCaptureSession) {
-                                        if (generation != sessionGeneration) {
-                                            runCatching { session.close() }
-                                            return
-                                        }
-                                        captureSession = session
-                                        try {
-                                            session.setRepeatingRequest(
-                                                builder.build(),
-                                                previewCaptureCallback,
-                                                cameraHandler,
-                                            )
-                                            onReady(
-                                                mapOf(
-                                                    "textureId" to textureId,
-                                                    "width" to width,
-                                                    "height" to height,
-                                                ),
-                                            )
-                                        } catch (err: Throwable) {
-                                            onError("PREVIEW_FAILED", err.message ?: "Failed to start repeating request.")
-                                        }
-                                    }
-
-                                    override fun onConfigureFailed(session: CameraCaptureSession) {
-                                        onError("SESSION_FAILED", "Failed to configure Camera2 session.")
-                                    }
-                                },
-                                cameraHandler,
-                            )
-                        } catch (err: Throwable) {
-                            runCatching { camera.close() }
-                            cameraDevice = null
-                            onError("SESSION_FAILED", err.message ?: "Failed to create Camera2 session.")
-                        }
-                    }
-
-                    override fun onDisconnected(camera: CameraDevice) {
-                        finishInterruptedRecording()
-                        runCatching { camera.close() }
-                        if (cameraDevice === camera) {
-                            cameraDevice = null
-                        }
-                    }
-
-                    override fun onError(camera: CameraDevice, error: Int) {
-                        finishInterruptedRecording()
-                        runCatching { camera.close() }
-                        if (cameraDevice === camera) {
-                            cameraDevice = null
-                        }
-                        onError("CAMERA_ERROR", "CameraDevice error code $error")
-                    }
-                },
-                cameraHandler,
-            )
+            val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            manager.openCamera(cameraId, callback, cameraHandler)
         } catch (err: Throwable) {
-            onError("CAMERA_OPEN_FAILED", err.message ?: "Failed to open Camera2 device.")
+            cameraHandler.post {
+                fail("CAMERA_OPEN_FAILED", err.message ?: "Failed to open Camera2 device.")
+            }
         }
     }
+
+    /** Builds a preview request, carrying over the settings of a previous camera connection. */
+    private fun createPreviewBuilder(
+        camera: CameraDevice,
+        surface: android.view.Surface,
+    ): CaptureRequest.Builder {
+        val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+        builder.addTarget(surface)
+        previewBuilder?.build()?.let { previous ->
+            for (key in previous.keys) {
+                @Suppress("UNCHECKED_CAST")
+                val typed = key as CaptureRequest.Key<Any>
+                runCatching { builder.set(typed, previous.get(typed)) }
+            }
+        }
+        return builder
+    }
+
+    private fun previewTargets() =
+        listOfNotNull(previewSurface, imageReader?.surface, rawImageReader?.surface)
+
+    private fun closeDevice(camera: CameraDevice) {
+        runCatching { camera.close() }
+        if (cameraDevice === camera) cameraDevice = null
+    }
+
+    /** Must run on [cameraHandler]. Saves any recording, then brings the preview back. */
+    private fun handleCameraLost(camera: CameraDevice, generation: Long, reason: String) {
+        if (generation != sessionGeneration || cameraDevice !== camera) {
+            runCatching { camera.close() }
+            return
+        }
+        Log.w(TAG, "Camera lost: $reason")
+        synchronized(recordLock) { cameraLossCount++ }
+        finishInterruptedRecording()
+        closeDevice(camera)
+        if (generation != sessionGeneration) return
+        resetRecordingRequest()
+        renderer?.setInputSize(previewInputSize.width, previewInputSize.height)
+        onCameraState?.invoke("lost")
+        activeCameraId?.let(recovery::start)
+    }
+
+    private fun reopenCamera() {
+        val generation = sessionGeneration
+        val cameraId = activeCameraId ?: return
+        openCameraDevice(
+            cameraId,
+            generation,
+            onReady = {
+                recovery.stop()
+                Log.i(TAG, "Camera recovered")
+                onCameraState?.invoke("recovered")
+            },
+            onError = { code, message ->
+                Log.w(TAG, "Camera reopen failed: $code $message")
+                if (generation == sessionGeneration) recovery.attemptFailed()
+            },
+        )
+    }
+
+    /** Tells the engine whether the app is on screen; the camera cannot be opened otherwise. */
+    fun setForeground(visible: Boolean) = recovery.setForeground(visible)
 
     @Keep
     fun setManualControlsFfi(
@@ -1059,6 +1118,7 @@ class Camera2Engine(
             interruptedRecording = null
         }
         val generation = sessionGeneration
+        val lossCount = synchronized(recordLock) { cameraLossCount }
         Thread {
             var recorder: VideoRecorder? = null
             try {
@@ -1093,7 +1153,9 @@ class Camera2Engine(
                     ),
                 ) { "Failed to connect the camera to the video encoder." }
                 synchronized(recordLock) {
-                    check(generation == sessionGeneration) { "Camera was closed." }
+                    check(generation == sessionGeneration && lossCount == cameraLossCount) {
+                        "Camera was closed."
+                    }
                     videoRecorder = created
                     recordingStarting = false
                 }
@@ -1164,17 +1226,11 @@ class Camera2Engine(
     private fun restorePreviewAfterRecording(generation: Long) {
         cameraHandler.post {
             if (recordingFps == null) return@post
-            recordingFps = null
             val hadOwnSession = recordingUsesOwnSession
-            recordingUsesOwnSession = false
             if (generation != sessionGeneration) return@post
+            resetRecordingRequest()
             val builder = previewBuilder ?: return@post
             val device = cameraDevice ?: return@post
-            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, previewFpsRange)
-            if (builder.get(CaptureRequest.CONTROL_AE_MODE) == CameraMetadata.CONTROL_AE_MODE_OFF) {
-                // Bring back a slow shutter that was shortened to hold the frame rate.
-                applyPendingManualControls()
-            }
             if (!hadOwnSession) {
                 runCatching {
                     captureSession?.setRepeatingRequest(
@@ -1186,10 +1242,22 @@ class Camera2Engine(
                 return@post
             }
             renderer?.setInputSize(previewInputSize.width, previewInputSize.height)
-            val targets = listOfNotNull(previewSurface, imageReader?.surface, rawImageReader?.surface)
-            replaceSession(device, builder, targets, generation) { error ->
-                if (error != null) Log.e(TAG, "Failed to restore preview: $error")
+            replaceSession(device, builder, previewTargets(), generation) { error ->
+                if (error != null) handleCameraLost(device, generation, error)
             }
+        }
+    }
+
+    /** Undoes the frame rate and shutter limits that [configureForRecording] applied. */
+    private fun resetRecordingRequest() {
+        if (recordingFps == null) return
+        recordingFps = null
+        recordingUsesOwnSession = false
+        val builder = previewBuilder ?: return
+        builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, previewFpsRange)
+        if (builder.get(CaptureRequest.CONTROL_AE_MODE) == CameraMetadata.CONTROL_AE_MODE_OFF) {
+            // Bring back a slow shutter that was shortened to hold the frame rate.
+            applyPendingManualControls()
         }
     }
 
@@ -1332,6 +1400,8 @@ class Camera2Engine(
 
     fun stopPreview() {
         synchronized(recordLock) { sessionGeneration++ }
+        activeCameraId = null
+        recovery.stop()
         finishInterruptedRecording()
         runCatching { captureSession?.close() }
         captureSession = null

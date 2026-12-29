@@ -6,7 +6,9 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
@@ -29,7 +31,9 @@ import com.example.lumora.camera.VideoRecorder
 import io.flutter.view.TextureRegistry
 import java.io.File
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -166,6 +170,128 @@ class VideoRecordingTest {
         } finally {
             engine.dispose()
         }
+    }
+
+    /** Another client takes the camera, as a second camera app or a video call would. */
+    @Test
+    fun lostCameraComesBackByItself() {
+        val engine = Camera2Engine(context, registry())
+        val states = LinkedBlockingQueue<String>()
+        engine.onCameraState = { states += it }
+        try {
+            val id = firstCamera()
+            startPreview(engine, id)
+            assertPreviewRuns("before")
+
+            stealCamera(id) { assertEquals("lost", states.poll(5, TimeUnit.SECONDS)) }
+            assertEquals("recovered", states.poll(10, TimeUnit.SECONDS))
+            assertPreviewRuns("after idle loss")
+
+            start(engine, Size(1280, 720), 30, "avc")
+            Thread.sleep(1500)
+            stealCamera(id) {
+                assertEquals("lost", states.poll(5, TimeUnit.SECONDS))
+                assertTrue(inspect(stop(engine)["path"] as String).frames > 0)
+            }
+            assertEquals("recovered", states.poll(10, TimeUnit.SECONDS))
+            assertPreviewRuns("after loss while recording")
+
+            start(engine, Size(1920, 1080), 30, "avc")
+            Thread.sleep(1500)
+            assertTrue(inspect(stop(engine)["path"] as String).frames > 20)
+            assertPreviewRuns("after recording again")
+        } finally {
+            engine.dispose()
+        }
+    }
+
+    @Test
+    fun lostCameraWaitsUntilTheAppIsVisible() {
+        val engine = Camera2Engine(context, registry())
+        val states = LinkedBlockingQueue<String>()
+        engine.onCameraState = { states += it }
+        try {
+            val id = firstCamera()
+            startPreview(engine, id)
+            engine.setForeground(false)
+            stealCamera(id) { assertEquals("lost", states.poll(5, TimeUnit.SECONDS)) }
+            assertNull(states.poll(3, TimeUnit.SECONDS))
+            engine.setForeground(true)
+            assertEquals("recovered", states.poll(10, TimeUnit.SECONDS))
+            assertPreviewRuns("after returning")
+
+            stealCamera(id) {
+                assertEquals("lost", states.poll(5, TimeUnit.SECONDS))
+                engine.stopPreview()
+            }
+            assertNull("closed preview must stay closed", states.poll(3, TimeUnit.SECONDS))
+        } finally {
+            engine.dispose()
+        }
+    }
+
+    @Test
+    fun recoveryKeepsManualSettings() {
+        val engine = Camera2Engine(context, registry())
+        val states = LinkedBlockingQueue<String>()
+        engine.onCameraState = { states += it }
+        fun request() = Camera2Engine::class.java.getDeclaredField("previewBuilder")
+            .apply { isAccessible = true }.get(engine) as CaptureRequest.Builder
+        try {
+            val id = firstCamera()
+            startPreview(engine, id)
+            engine.setManualControls(iso = 400, exposureTimeNs = 20_000_000, focusDistance = null)
+            Thread.sleep(1000)
+            val before = request()
+            assertEquals(400, before.get(CaptureRequest.SENSOR_SENSITIVITY))
+            stealCamera(id) { assertEquals("lost", states.poll(5, TimeUnit.SECONDS)) }
+            assertEquals("recovered", states.poll(10, TimeUnit.SECONDS))
+            val after = request()
+            assertTrue(before !== after)
+            for (key in listOf(
+                CaptureRequest.SENSOR_SENSITIVITY,
+                CaptureRequest.SENSOR_EXPOSURE_TIME,
+                CaptureRequest.CONTROL_AE_MODE,
+            )) {
+                assertEquals(key.name, before.get(key), after.get(key))
+            }
+            assertPreviewRuns("with manual settings")
+        } finally {
+            engine.dispose()
+        }
+    }
+
+    private fun stealCamera(id: String, whileHeld: () -> Unit) {
+        val thread = HandlerThread("Thief").apply { start() }
+        val opened = LinkedBlockingQueue<CameraDevice>()
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        @Suppress("MissingPermission")
+        manager.openCamera(
+            id,
+            object : CameraDevice.StateCallback() {
+                override fun onOpened(camera: CameraDevice) { opened += camera }
+                override fun onDisconnected(camera: CameraDevice) = camera.close()
+                override fun onError(camera: CameraDevice, error: Int) = camera.close()
+            },
+            Handler(thread.looper),
+        )
+        val thief = opened.poll(5, TimeUnit.SECONDS)
+        try {
+            assertTrue("could not take the camera", thief != null)
+            whileHeld()
+        } finally {
+            thief?.close()
+            thread.quitSafely()
+        }
+    }
+
+    private fun assertPreviewRuns(what: String) {
+        val consumer = consumers.last()
+        val before = consumer.frames.get()
+        Thread.sleep(1500)
+        val shown = consumer.frames.get() - before
+        Log.i(TAG, "preview $what: $shown frames in 1.5s")
+        assertTrue("$what: only $shown preview frames", shown >= 10)
     }
 
     /** Landscape-only encoders must still produce an upright portrait picture. */
@@ -372,6 +498,7 @@ class VideoRecordingTest {
         lateinit var texture: SurfaceTexture
             private set
         private var released = false
+        val frames = AtomicInteger()
 
         init {
             val handler = Handler(thread.looper)
@@ -401,7 +528,10 @@ class VideoRecordingTest {
                 val ids = IntArray(1)
                 GLES30.glGenTextures(1, ids, 0)
                 texture = SurfaceTexture(ids[0]).apply {
-                    setOnFrameAvailableListener({ if (!released) it.updateTexImage() }, handler)
+                    setOnFrameAvailableListener({
+                        frames.incrementAndGet()
+                        if (!released) it.updateTexImage()
+                    }, handler)
                 }
                 latch.countDown()
             }
