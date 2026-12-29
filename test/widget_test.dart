@@ -16,6 +16,12 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   const channel = MethodChannel(LumoraCameraClient.channelName);
+  const telemetry = MethodChannel(LumoraCameraClient.telemetryChannelName);
+
+  setUp(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(telemetry, (_) async => null);
+  });
 
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -26,10 +32,16 @@ void main() {
     'The whole app works from the intro to photo, video, gallery, editor and settings',
     (tester) async {
       final calls = <String>[];
+      Map<Object?, Object?> beauty = {};
+      Object? frame;
 
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
             calls.add(call.method);
+            if (call.method == 'setBeauty') beauty = call.arguments as Map;
+            if (call.method == 'setFrame') {
+              frame = (call.arguments as Map)['png'];
+            }
             switch (call.method) {
               case 'requestPermissions':
                 return {'camera': true, 'microphone': true};
@@ -161,9 +173,49 @@ void main() {
       // Beauty
       await tester.tap(find.text('Beauty'));
       await tester.pumpAndSettle();
-      await tester.drag(find.byType(LumoraSlider), const Offset(80, 0));
+      await tester.drag(find.byType(LumoraSlider), const Offset(-80, 0));
       await tester.pumpAndSettle();
-      expect(calls, contains('setBeautyLevel'));
+      expect(beauty['smooth'], greaterThan(0));
+      await tester.tap(find.text('Bright'));
+      await tester.pumpAndSettle();
+      expect(beauty['brightAll'], isFalse);
+      await tester.tap(find.text('Whole photo'));
+      await tester.pumpAndSettle();
+      expect(beauty['brightAll'], isTrue);
+      expect(find.text('Show your face to the camera'), findsNothing);
+      await tester.tap(find.text('Shape'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Eyes'));
+      await tester.pumpAndSettle();
+      expect(beauty['eyes'], 0.4);
+      expect(find.text('Show your face to the camera'), findsOneWidget);
+      await tester.tap(find.text('Makeup'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Lipstick color 4'));
+      await tester.pumpAndSettle();
+      expect(beauty['lipstick'], 0.7);
+      expect(beauty['lipColor'], 0xFFA0184F);
+      await tester.tap(find.byTooltip('Reset'));
+      await tester.pumpAndSettle();
+      expect(beauty['lipstick'], 0);
+      expect(beauty['eyes'], 0.4);
+      await tester.tap(find.text('Filter'));
+      await tester.pumpAndSettle();
+      expect(find.text('Rosy'), findsOneWidget);
+      await tester.tap(find.text('Frame'));
+      await tester.pumpAndSettle();
+      await tester.runAsync(() async {
+        await tester.tap(find.text('White'));
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      });
+      await tester.pumpAndSettle();
+      expect((frame! as Uint8List).sublist(1, 4), 'PNG'.codeUnits);
+      await tester.runAsync(() async {
+        await tester.tap(find.text('None'));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      });
+      await tester.pumpAndSettle();
+      expect(frame, isNull);
 
       // A photo without a look is saved as it is
       await tester.tap(find.byType(LumoraShutterButton));

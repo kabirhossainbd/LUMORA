@@ -140,7 +140,8 @@ class _LumoraPhotoEditorState extends State<LumoraPhotoEditor> {
   }
 
   void _schedule(Duration delay) {
-    _debounce?.cancel();
+    // Not started again while it runs, so the photo follows during a long drag too.
+    if (_debounce?.isActive ?? false) return;
     _debounce = Timer(delay, _render);
   }
 
@@ -360,7 +361,7 @@ class _LumoraPhotoEditorState extends State<LumoraPhotoEditor> {
               : const SizedBox(width: double.infinity),
         ),
         SizedBox(
-          height: 52,
+          height: LumoraSlider.height,
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 20),
             child: _tool == _Tool.looks && _look == 0

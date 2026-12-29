@@ -14,7 +14,7 @@ import java.nio.ByteOrder
 
 /** What the preview showed when the photo was taken. */
 data class PhotoLook(
-    val beauty: Float = 0f,
+    val beauty: BeautySettings = BeautySettings(),
     val portraitBlur: Boolean = false,
     /** Subject position in the photo, from the top left. */
     val focusX: Float = 0.5f,
@@ -25,7 +25,7 @@ data class PhotoLook(
     val zoom: Float = 1f,
     val previewAspect: Float = 9f / 16f,
 ) {
-    val needsShader get() = beauty > 0.01f || portraitBlur
+    val needsShader get() = beauty.isOn || portraitBlur
     val isNeeded get() = needsShader || frameAspect > 0.05f || zoom > 1.05f
 }
 
@@ -132,6 +132,15 @@ object PhotoEffects {
 
     /** Runs the preview's own shader on a still picture, on a temporary offscreen GL context. */
     private fun render(source: Bitmap, look: PhotoLook): Bitmap {
+        val faces = if (look.beauty.needsFace) {
+            // Searched again, because the face may have moved since the last preview picture.
+            runCatching { FaceTracker.findInPhoto(source) }
+                .onFailure { android.util.Log.e("LumoraFaces", "No face search in photo", it) }
+                .getOrDefault(emptyList())
+                .let { FaceFrame.of(it, source.width.toFloat() / source.height) }
+        } else {
+            FaceFrame.NONE
+        }
         val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
         check(EGL14.eglInitialize(display, IntArray(1), 0, IntArray(1), 0)) { "No EGL display." }
         var context = EGL14.EGL_NO_CONTEXT
@@ -157,7 +166,7 @@ object PhotoEffects {
                 intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0,
             )
             check(EGL14.eglMakeCurrent(display, surface, surface, context)) { "No EGL context." }
-            return draw(source, look)
+            return draw(source, look, faces)
         } finally {
             EGL14.eglMakeCurrent(
                 display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT,
@@ -169,7 +178,7 @@ object PhotoEffects {
         }
     }
 
-    private fun draw(source: Bitmap, look: PhotoLook): Bitmap {
+    private fun draw(source: Bitmap, look: PhotoLook, faces: FaceFrame): Bitmap {
         val limit = IntArray(1)
         GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, limit, 0)
         check(maxOf(source.width, source.height) <= limit[0]) {
@@ -221,10 +230,12 @@ object PhotoEffects {
         GLES30.glUniform2f(at("uTexelSize"), 1f / (referenceW * scaleX), 1f / (referenceH * scaleY))
         GLES30.glUniform1f(at("uDigitalZoom"), 1f)
         GLES30.glUniform1f(at("uTotalZoom"), 1f)
-        GLES30.glUniform1f(at("uBeautyLevel"), look.beauty)
+        val faceTexture = BeautyUniforms.newTexture()
+        faces.mask?.let { BeautyUniforms.upload(faceTexture, it) }
+        // The bitmap's top row is both the first texture row and the first one read back.
+        val beautyUniforms = BeautyUniforms(program)
         GLES30.glUniform1f(at("uPortraitBokeh"), if (look.portraitBlur) 1f else 0f)
         GLES30.glUniform1i(at("uBlurSamples"), BLUR_SAMPLES)
-        // The bitmap's top row is both the first texture row and the first one read back.
         GLES30.glUniform2f(at("uFocusCenter"), look.focusX, look.focusY)
 
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
@@ -234,6 +245,7 @@ object PhotoEffects {
         GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lut)
         GLES30.glUniform1i(at("uLutTex"), 1)
+        GLES30.glUniform1i(at("uFrameTex"), 3)
 
         val quad = ByteBuffer.allocateDirect(64).order(ByteOrder.nativeOrder()).asFloatBuffer()
         quad.put(floatArrayOf(-1f, -1f, 0f, 0f, 1f, -1f, 1f, 0f, -1f, 1f, 0f, 1f, 1f, 1f, 1f, 1f))
@@ -242,6 +254,28 @@ object PhotoEffects {
             GLES30.glEnableVertexAttribArray(index)
             GLES30.glVertexAttribPointer(index, 2, GLES30.GL_FLOAT, false, 16, quad)
         }
+        var soft: Int? = null
+        if (look.beauty.needsLayers) {
+            // Smaller copies of the photo keep fine texture from turning into noise.
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, input)
+            GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+            GLES30.glTexParameteri(
+                GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR,
+            )
+            val small = SkinLayers.SHORT_EDGE / REFERENCE_SHORT
+            val layers = SkinLayers(
+                external = false, (referenceW * scaleX * small).toInt(), (referenceH * scaleY * small).toInt(),
+            )
+            layers.update(0, input, identity, 1f, flipY = false)
+            soft = layers.texture
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer[0])
+            GLES30.glUseProgram(program)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, input)
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        }
+        beautyUniforms.set(look.beauty, faces, aspect, faceTexture, soft, flipY = false)
         GLES30.glViewport(0, 0, width, height)
         GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
 

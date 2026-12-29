@@ -68,7 +68,7 @@ class Camera2Engine(
     @Volatile
     private var recordingFps: Int? = null
     private var recordingUsesOwnSession = false
-    private var previewFpsRange: android.util.Range<Int>? = null
+    private var previewFrameRate: PreviewFrameRate? = null
 
     @Volatile
     private var lastAutoExposureTimeNs: Long = 16_666_666L
@@ -97,6 +97,7 @@ class Camera2Engine(
     var onCameraState: ((String) -> Unit)? = null
 
     var onHistogramSample: ((FloatArray) -> Unit)? = null
+    var onFaceVisible: ((Boolean) -> Unit)? = null
     var onAudioLevel: ((Float) -> Unit)? = null
 
     /** Effects the user switched on. Kept here because every camera start makes a new renderer. */
@@ -108,7 +109,8 @@ class Camera2Engine(
         val falseColor: Boolean = false,
         val histogram: Boolean = false,
         val portraitBlur: Boolean = false,
-        val beauty: Float = 0f,
+        val beauty: BeautySettings = BeautySettings(),
+        val frame: android.graphics.Bitmap? = null,
         val focusX: Float = 0.5f,
         val focusY: Float = 0.5f,
         val frameAspect: Float = 0f,
@@ -143,7 +145,22 @@ class Camera2Engine(
                 result.get(CaptureResult.SENSOR_SENSITIVITY)?.let {
                     lastAutoIso = it
                 }
+                adaptPreviewFrameRate()
             }
+        }
+    }
+
+    /** Runs on [cameraHandler] for every automatically exposed picture. */
+    private fun adaptPreviewFrameRate() {
+        if (recordingFps != null) return
+        val rate = previewFrameRate ?: return
+        if (!rate.onPicture(lastAutoIso, lastAutoExposureTimeNs)) return
+        val builder = previewBuilder ?: return
+        builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, rate.current)
+        runCatching {
+            captureSession?.setRepeatingRequest(
+                builder.build(), previewCaptureCallback, cameraHandler,
+            )
         }
     }
 
@@ -177,6 +194,10 @@ class Camera2Engine(
             return
         }
         activeCharacteristics = chars
+        previewFrameRate = PreviewFrameRate(
+            chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                ?.toList().orEmpty(),
+        )
 
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         val supportedSizes = map?.getOutputSizes(android.graphics.SurfaceTexture::class.java)
@@ -201,8 +222,10 @@ class Camera2Engine(
             inputHeight = chosenSize.height,
             outputWidth = outW,
             outputHeight = outH,
+            screenWidth = context.resources.displayMetrics.run { minOf(widthPixels, heightPixels) },
         ).apply {
             onHistogramSample = this@Camera2Engine.onHistogramSample
+            onFaceVisible = this@Camera2Engine.onFaceVisible
         }
         renderer = glRenderer
         val previewSurface = glRenderer.initializeAndGetInputSurface()
@@ -213,7 +236,8 @@ class Camera2Engine(
             glRenderer.updateLut(lutCube, lutIntensity)
             glRenderer.setAssists(focusPeaking, zebras, falseColor, histogram)
             glRenderer.setPortraitBokeh(portraitBlur)
-            glRenderer.setBeautyLevel(beauty)
+            glRenderer.setBeauty(beauty)
+            glRenderer.setFrame(frame)
             glRenderer.setFocusCenter(focusX, focusY)
             glRenderer.setFrameAspect(frameAspect)
         }
@@ -330,6 +354,9 @@ class Camera2Engine(
     ): CaptureRequest.Builder {
         val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
         builder.addTarget(surface)
+        previewFrameRate?.current?.let {
+            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it)
+        }
         previewBuilder?.build()?.let { previous ->
             for (key in previous.keys) {
                 @Suppress("UNCHECKED_CAST")
@@ -513,6 +540,13 @@ class Camera2Engine(
         renderer?.updateLut(cubeText, intensity)
     }
 
+    /** Changes only the strength, so a slider does not load the whole table again at every step. */
+    fun setLutIntensity(intensity: Float) {
+        if (effects.lutCube == null) return
+        effects = effects.copy(lutIntensity = intensity)
+        renderer?.setLutIntensity(intensity)
+    }
+
     fun setAssists(
         focusPeaking: Boolean,
         zebras: Boolean,
@@ -533,9 +567,16 @@ class Camera2Engine(
         renderer?.setPortraitBokeh(enabled)
     }
 
-    fun setBeautyLevel(level: Float) {
-        effects = effects.copy(beauty = level.coerceIn(0f, 1f))
-        renderer?.setBeautyLevel(level)
+    fun setBeauty(settings: BeautySettings) {
+        effects = effects.copy(beauty = settings)
+        renderer?.setBeauty(settings)
+    }
+
+    /** Shows [png] over the picture and records it, or removes it when null. */
+    fun setFrame(png: ByteArray?) {
+        val frame = png?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }
+        effects = effects.copy(frame = frame)
+        renderer?.setFrame(frame)
     }
 
     fun setFrameAspect(aspect: Float) {
@@ -1231,7 +1272,6 @@ class Camera2Engine(
                 return@post
             }
             recordingFps = plan.fps
-            previewFpsRange = builder.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE)
             builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, plan.fpsRange)
             if (builder.get(CaptureRequest.CONTROL_AE_MODE) == CameraMetadata.CONTROL_AE_MODE_OFF) {
                 val frameNs = 1_000_000_000L / plan.fps
@@ -1293,7 +1333,7 @@ class Camera2Engine(
         recordingFps = null
         recordingUsesOwnSession = false
         val builder = previewBuilder ?: return
-        builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, previewFpsRange)
+        builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, previewFrameRate?.current)
         if (builder.get(CaptureRequest.CONTROL_AE_MODE) == CameraMetadata.CONTROL_AE_MODE_OFF) {
             // Bring back a slow shutter that was shortened to hold the frame rate.
             applyPendingManualControls()

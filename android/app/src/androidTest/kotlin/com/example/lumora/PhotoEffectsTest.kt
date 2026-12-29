@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.media.ExifInterface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.example.lumora.camera.BeautySettings
 import com.example.lumora.camera.PhotoEffects
 import com.example.lumora.camera.PhotoLook
 import java.io.File
@@ -50,7 +51,7 @@ class PhotoEffectsTest {
             }
             source.setPixels(row, 0, 1080, 0, y, 1080, 1)
         }
-        val result = PhotoEffects.apply(source, PhotoLook(beauty = 1f))
+        val result = PhotoEffects.apply(source, PhotoLook(beauty = BeautySettings(smooth = 1f)))
         val skin = (200 until 232).map { Color.red(result.getPixel(it, 900)) }
         assertTrue("16 before, now $skin", skin.max() - skin.min() < 12)
         assertTrue(Color.red(result.getPixel(530, 900)) - Color.red(result.getPixel(550, 900)) > 150)
@@ -105,7 +106,7 @@ class PhotoEffectsTest {
     fun fullSizePhotoFinishesQuickly() {
         val source = picture(3120, 4160) { x, _ -> x % 256 }
         val start = System.nanoTime()
-        val result = PhotoEffects.apply(source, PhotoLook(beauty = 1f, portraitBlur = true))
+        val result = PhotoEffects.apply(source, PhotoLook(beauty = BeautySettings(smooth = 1f), portraitBlur = true))
         val ms = (System.nanoTime() - start) / 1_000_000
         android.util.Log.i("LumoraPhotoTest", "13 MP effects took $ms ms")
         assertEquals(3120, result.width)

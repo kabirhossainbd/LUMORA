@@ -129,6 +129,21 @@ class ThermalMonitor(private val context: Context) : EventChannel.StreamHandler,
         }
     }
 
+    /** Tells whether the face features have a face to work on. */
+    fun emitFaceVisible(visible: Boolean) {
+        mainHandler.post {
+            eventSink?.success(
+                mapOf(
+                    "type" to "thermal",
+                    "level" to lastLevel,
+                    "isThrottlingRecommended" to lastThrottle,
+                    "rollDeg" to smoothedRollDeg,
+                    "faceVisible" to visible,
+                ),
+            )
+        }
+    }
+
     fun emitHistogram(bins: FloatArray) {
         mainHandler.post {
             eventSink?.success(

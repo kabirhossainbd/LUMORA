@@ -63,6 +63,8 @@ flutter {
 }
 
 dependencies {
+    // Finds the points of a face on the device, for reshaping and makeup.
+    implementation("com.google.mlkit:face-mesh-detection:16.0.0-beta3")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

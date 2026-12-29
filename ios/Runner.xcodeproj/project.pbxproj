@@ -32,6 +32,10 @@
 		A1D0C0DE00000000000000B1 /* VideoProfiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0DE00000000000000A1 /* VideoProfiles.swift */; };
 		A1D0C0DE00000000000000B2 /* RecordingTiming.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0DE00000000000000A2 /* RecordingTiming.swift */; };
 		A1D0C0DE00000000000000B4 /* PhotoEffects.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0DE00000000000000A4 /* PhotoEffects.swift */; };
+		A1D0C0DE000000000000F3B4 /* SkinLayers.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0DE000000000000F3A4 /* SkinLayers.swift */; };
+		A1D0C0DE000000000000F4B4 /* FaceMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0DE000000000000F4A4 /* FaceMotion.swift */; };
+		A1D0C0DE000000000000F2B4 /* FaceTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0DE000000000000F2A4 /* FaceTracker.swift */; };
+		A1D0C0DE000000000000F1B4 /* Beauty.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1D0C0DE000000000000F1A4 /* Beauty.swift */; };
 		CF09DFD25A562E0E8105643B /* VideoRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51956BE01AAF596C1F1BE098 /* VideoRecorder.swift */; };
 /* End PBXBuildFile section */
 
@@ -70,6 +74,10 @@
 		A1D0C0DE00000000000000A1 /* VideoProfiles.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = VideoProfiles.swift; path = Camera/VideoProfiles.swift; sourceTree = "<group>"; };
 		A1D0C0DE00000000000000A2 /* RecordingTiming.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = RecordingTiming.swift; path = Camera/RecordingTiming.swift; sourceTree = "<group>"; };
 		A1D0C0DE00000000000000A4 /* PhotoEffects.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = PhotoEffects.swift; path = Camera/PhotoEffects.swift; sourceTree = "<group>"; };
+		A1D0C0DE000000000000F3A4 /* SkinLayers.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SkinLayers.swift; path = Camera/SkinLayers.swift; sourceTree = "<group>"; };
+		A1D0C0DE000000000000F4A4 /* FaceMotion.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = FaceMotion.swift; path = Camera/FaceMotion.swift; sourceTree = "<group>"; };
+		A1D0C0DE000000000000F2A4 /* FaceTracker.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = FaceTracker.swift; path = Camera/FaceTracker.swift; sourceTree = "<group>"; };
+		A1D0C0DE000000000000F1A4 /* Beauty.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = Beauty.swift; path = Camera/Beauty.swift; sourceTree = "<group>"; };
 		51956BE01AAF596C1F1BE098 /* VideoRecorder.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = VideoRecorder.swift; path = Camera/VideoRecorder.swift; sourceTree = "<group>"; };
 		519D8DED6D658C82575A63D4 /* AVFoundationEngine.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = AVFoundationEngine.swift; path = Camera/AVFoundationEngine.swift; sourceTree = "<group>"; };
 		5BD6BA615D467DA8E48ECCF4 /* image_processor.cpp */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.cpp.cpp; name = image_processor.cpp; path = ../engine/src/enhance/image_processor.cpp; sourceTree = "<group>"; };
@@ -149,6 +157,10 @@
 				A1D0C0DE00000000000000A1 /* VideoProfiles.swift */,
 				A1D0C0DE00000000000000A2 /* RecordingTiming.swift */,
 				A1D0C0DE00000000000000A4 /* PhotoEffects.swift */,
+				A1D0C0DE000000000000F3A4 /* SkinLayers.swift */,
+				A1D0C0DE000000000000F4A4 /* FaceMotion.swift */,
+				A1D0C0DE000000000000F2A4 /* FaceTracker.swift */,
+				A1D0C0DE000000000000F1A4 /* Beauty.swift */,
 				51956BE01AAF596C1F1BE098 /* VideoRecorder.swift */,
 				6D2BB3CB6081C0FA470353D5 /* ThermalMonitor.swift */,
 			);
@@ -374,6 +386,10 @@
 				A1D0C0DE00000000000000B1 /* VideoProfiles.swift in Sources */,
 				A1D0C0DE00000000000000B2 /* RecordingTiming.swift in Sources */,
 				A1D0C0DE00000000000000B4 /* PhotoEffects.swift in Sources */,
+				A1D0C0DE000000000000F3B4 /* SkinLayers.swift in Sources */,
+				A1D0C0DE000000000000F4B4 /* FaceMotion.swift in Sources */,
+				A1D0C0DE000000000000F2B4 /* FaceTracker.swift in Sources */,
+				A1D0C0DE000000000000F1B4 /* Beauty.swift in Sources */,
 				CF09DFD25A562E0E8105643B /* VideoRecorder.swift in Sources */,
 				CF09192662766EE4006DF291 /* image_processor.cpp in Sources */,
 				C89D0E0E47FD79393D167D09 /* ThermalMonitor.swift in Sources */,

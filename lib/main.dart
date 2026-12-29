@@ -10,6 +10,9 @@ import 'camera/lut_presets.dart';
 import 'commercial/entitlement_service.dart';
 import 'core/components/lumora_components.dart';
 import 'core/design/lumora_tokens.dart';
+import 'features/beauty/beauty_panel.dart';
+import 'features/beauty/beauty_settings.dart';
+import 'features/beauty/photo_frames.dart';
 import 'features/camera/camera_mode.dart';
 import 'features/camera/widgets/camera_controls.dart';
 import 'features/camera/widgets/camera_hud_widgets.dart';
@@ -164,7 +167,12 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
   bool _aeLocked = false;
   bool _stabilization = false;
   bool _hdrEnabled = false;
-  double _beautyLevel = 0.0;
+  BeautySettings _beauty = const BeautySettings();
+  bool _faceVisible = true;
+  PhotoFrame _frame = PhotoFrame.none;
+
+  /// The frame each photo was taken with and the photo's shape, so that edits keep it.
+  final Map<String, (PhotoFrame, double)> _photoFrames = {};
   int _frameIndex = 0;
 
   final ValueNotifier<double> _evNotifier = ValueNotifier<double>(0.0);
@@ -200,6 +208,10 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
       if (t.histogram != null) _histogramNotifier.value = t.histogram!;
       if (t.audioLevel != null) _audioLevelNotifier.value = t.audioLevel!;
       if (t.cameraState != null) _onCameraState(t.cameraState!);
+      final face = t.faceVisible;
+      if (face != null && face != _faceVisible) {
+        setState(() => _faceVisible = face);
+      }
       final wasHot = _thermal.isThrottlingRecommended;
       _thermal = t;
       if (t.isThrottlingRecommended && !wasHot && _stage == _AppStage.camera) {
@@ -426,9 +438,36 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
     unawaited(_syncAssists());
   }
 
-  void _setBeauty(double level) {
-    setState(() => _beautyLevel = level);
-    unawaited(widget.cameraClient.setBeautyLevel(level));
+  void _setBeauty(BeautySettings next) {
+    final neededFace = _beautyNeedsFace;
+    setState(() {
+      _beauty = next;
+      // The engine reports a face once it starts to look for one.
+      if (_beautyNeedsFace != neededFace) _faceVisible = !_beautyNeedsFace;
+    });
+    unawaited(widget.cameraClient.setBeauty(next.toMap()));
+  }
+
+  bool get _beautyNeedsFace => _beauty.needsFace;
+
+  void _setFrame(PhotoFrame frame) {
+    setState(() => _frame = frame);
+    unawaited(_sendFrame());
+  }
+
+  Future<void> _sendFrame() async {
+    final frame = _frame;
+    final preview = _preview;
+    final crop = _frames[_frameIndex].$2;
+    final aspect = crop != 0
+        ? crop
+        : preview == null
+        ? 9 / 16
+        : preview.width / preview.height;
+    final png = await frame.toPng(aspect);
+    // A newer choice sends its own picture.
+    if (!mounted || frame != _frame || crop != _frames[_frameIndex].$2) return;
+    await widget.cameraClient.setFrame(png);
   }
 
   void _toggleStabilization() {
@@ -444,6 +483,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
   void _cycleFrame() {
     setState(() => _frameIndex = (_frameIndex + 1) % _frames.length);
     unawaited(widget.cameraClient.setFrameAspect(_frames[_frameIndex].$2));
+    if (_frame != PhotoFrame.none) unawaited(_sendFrame());
   }
 
   void _setEv(double ev) {
@@ -525,6 +565,11 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
     unawaited(_sendLook());
   }
 
+  void _setLookStrength(double strength) {
+    setState(() => _lutIntensity = strength);
+    unawaited(widget.cameraClient.setLutIntensity(strength));
+  }
+
   void _cycleTimer() => setState(() {
     _timerSeconds = switch (_timerSeconds) {
       0 => 3,
@@ -573,6 +618,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
         (_mode == LumoraCameraMode.photo || _mode == LumoraCameraMode.pro);
     final look = _selectedLutIndex;
     final strength = _lutIntensity;
+    final frame = _frame;
     setState(() {
       _capturing = true;
       _blink = true;
@@ -601,9 +647,16 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
       _addMedia(item);
       if (item.isRaw) {
         _showToast('RAW photo kept in LUMORA');
-      } else if (look == 0) {
+      } else if (look == 0 && frame == PhotoFrame.none) {
         unawaited(_saveToPhone(item));
       } else {
+        if (frame != PhotoFrame.none) {
+          final known = photo.width > 0 && photo.height > 0;
+          _photoFrames[photo.originalPath] = (
+            frame,
+            known ? photo.width / photo.height : 9 / 16,
+          );
+        }
         _lookQueue = _lookQueue.then((_) => _bakeLook(item, look, strength));
       }
     } on PlatformException catch (e) {
@@ -624,8 +677,15 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
     final saved = await _saveEdit(item, recipe, look);
     if (!saved) {
       await _saveToPhone(item);
-      if (mounted) _showToast('Saved without the look');
+      if (mounted) _showToast('Saved without the filter and frame');
     }
+  }
+
+  Future<Uint8List?> _framePng(String source, ImageEditRecipe recipe) async {
+    final framed = _photoFrames[source];
+    if (framed == null) return null;
+    final (frame, aspect) = framed;
+    return frame.toPng(recipe.rotationQuarterTurns.isOdd ? 1 / aspect : aspect);
   }
 
   Future<bool> _saveEdit(
@@ -639,6 +699,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
         originalPath: source,
         recipe: recipe,
         cubeText: lumoraLutPresets[look].cubeText,
+        frame: await _framePng(source, recipe),
       );
       if (!mounted) return true;
       final edited = SessionMediaItem(
@@ -667,6 +728,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
         originalPath: source,
         recipe: recipe,
         cubeText: lumoraLutPresets[look].cubeText,
+        frame: await _framePng(source, recipe),
       );
       return result.processedPath;
     } on PlatformException {
@@ -1736,30 +1798,23 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
     final idle = !_isRecording && !_cleanView;
     final panel = switch (_panel) {
       _ when !ready || _cleanView => null,
-      _Panel.beauty => CameraPanel(
+      _Panel.beauty => BeautyPanel(
         key: const ValueKey(_Panel.beauty),
-        padding: const EdgeInsets.fromLTRB(20, 14, 16, 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Smooth skin',
-              style: LumoraText.label.copyWith(color: Colors.white),
-            ),
-            LumoraSlider(
-              label: 'Smooth skin',
-              value: _beautyLevel,
-              onChanged: _setBeauty,
-            ),
-          ],
-        ),
+        settings: _beauty,
+        onSettings: _setBeauty,
+        look: _selectedLutIndex,
+        lookStrength: _lutIntensity,
+        onLook: _selectLook,
+        onLookStrength: _setLookStrength,
+        frame: _frame,
+        onFrame: _setFrame,
+        faceVisible: _faceVisible,
       ),
       _Panel.looks => CameraPanel(
         key: const ValueKey(_Panel.looks),
         padding: const EdgeInsets.fromLTRB(0, 14, 0, 6),
         child: Column(
           children: [
-            LookStrip(selected: _selectedLutIndex, onSelected: _selectLook),
             AnimatedSize(
               duration: LumoraMotion.normal,
               curve: LumoraMotion.enter,
@@ -1770,13 +1825,11 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                       child: LumoraSlider(
                         label: 'Strength',
                         value: _lutIntensity,
-                        onChanged: (v) {
-                          setState(() => _lutIntensity = v);
-                          unawaited(_sendLook());
-                        },
+                        onChanged: _setLookStrength,
                       ),
                     ),
             ),
+            LookStrip(selected: _selectedLutIndex, onSelected: _selectLook),
           ],
         ),
       ),
@@ -1883,7 +1936,7 @@ class _LumoraHomePageState extends State<LumoraHomePage> {
                             CameraDeckButton(
                               icon: LumoraDuotone.smiley,
                               label: 'Beauty',
-                              active: _beautyLevel > 0,
+                              active: _beauty.isOn || _frame != PhotoFrame.none,
                               onTap: ready
                                   ? () => _togglePanel(_Panel.beauty)
                                   : null,

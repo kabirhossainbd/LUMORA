@@ -1,4 +1,6 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import '../design/lumora_icons.dart';
@@ -277,9 +279,9 @@ class LumoraSegments<T> extends StatelessWidget {
   }
 }
 
-/// A slider that can be dragged anywhere. It fills from [neutral] and ticks when it passes it;
-/// a double tap goes back there.
-class LumoraSlider extends StatelessWidget {
+/// A scale that slides under a fixed mark, with the value above it. It fills from [neutral]
+/// and ticks at every long line; a double tap goes back to [neutral].
+class LumoraSlider extends StatefulWidget {
   const LumoraSlider({
     super.key,
     required this.value,
@@ -291,6 +293,10 @@ class LumoraSlider extends StatelessWidget {
     this.format,
   });
 
+  /// From one end of the scale to the other: one swipe, whatever the values are.
+  static const double travel = 300;
+  static const double height = 68;
+
   final double value;
   final ValueChanged<double> onChanged;
   final String label;
@@ -299,125 +305,280 @@ class LumoraSlider extends StatelessWidget {
   final double neutral;
   final String Function(double)? format;
 
-  String _text(double v) => format?.call(v) ?? '${(v * 100).round()}';
+  @override
+  State<LumoraSlider> createState() => _LumoraSliderState();
+}
 
-  void _set(double next) {
-    final clamped = next.clamp(min, max);
-    if (clamped == value) return;
-    final passed = (value - neutral).sign != (clamped - neutral).sign;
-    if (passed || clamped == min || clamped == max) {
+class _LumoraSliderState extends State<LumoraSlider>
+    with SingleTickerProviderStateMixin {
+  /// Where the finger has put the scale, until the owner has heard of it. A screen reports
+  /// several touches per picture, so counting on from the owner's value would lose most of them.
+  double? _held;
+  double _startValue = 0;
+  double _startX = 0;
+  bool _dragging = false;
+  bool _reporting = false;
+  DateTime _lastTap = DateTime(0);
+
+  /// The scale glides to values that did not come from dragging it.
+  late final AnimationController _glide = AnimationController(
+    vsync: this,
+    duration: LumoraMotion.normal,
+    value: 1,
+  );
+  double _glideFrom = 0;
+
+  double get value => _held ?? widget.value;
+  double get _range => widget.max - widget.min;
+
+  double _part(LumoraSlider of, double v) => (v - of.min) / (of.max - of.min);
+
+  double get _shown {
+    final to = _part(widget, value);
+    return to +
+        (_glideFrom - to) *
+            (1 - LumoraMotion.enter.transform(_glide.value.clamp(0.0, 1.0)));
+  }
+
+  /// Between two short lines.
+  double get _step => const [
+    0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, //
+  ].firstWhere((s) => _range / s <= 66, orElse: () => _range / 50);
+
+  String _text(double v) => widget.format?.call(v) ?? '${(v * 100).round()}';
+
+  @override
+  void dispose() {
+    _glide.dispose();
+    super.dispose();
+  }
+
+  void _set(double next, {bool glide = false}) {
+    final clamped = next.clamp(widget.min, widget.max);
+    final old = value;
+    if (clamped == old) return;
+    final mark = _step * 5;
+    int marks(double v) => ((v - widget.neutral) / mark + 1e-6).floor();
+    if (marks(old) != marks(clamped) ||
+        clamped == widget.min ||
+        clamped == widget.max) {
       HapticFeedback.selectionClick();
     }
-    onChanged(clamped);
+    final from = _shown;
+    setState(() => _held = clamped);
+    if (glide) {
+      _glideFrom = from;
+      _glide.forward(from: 0);
+    }
+    // The owner hears of it once per picture, however fast the finger is.
+    if (_reporting) return;
+    _reporting = true;
+    SchedulerBinding.instance.scheduleFrameCallback((_) => _report());
+  }
+
+  void _report() {
+    if (!_reporting || !mounted) return;
+    _reporting = false;
+    final held = _held;
+    if (held != null && held != widget.value) widget.onChanged(held);
+    if (!_dragging) setState(() => _held = null);
+  }
+
+  @override
+  void didUpdateWidget(LumoraSlider old) {
+    super.didUpdateWidget(old);
+    final before = _part(old, _held ?? old.value);
+    // The same scale now belongs to another tool.
+    if (old.label != widget.label) {
+      _held = null;
+      _reporting = false;
+      _lastTap = DateTime(0);
+    }
+    if (!_dragging && (before - _part(widget, value)).abs() > 0.001) {
+      _glideFrom = before;
+      _glide.forward(from: 0);
+    }
+  }
+
+  void _release() {
+    if (!mounted) return;
+    _dragging = false;
+    if (_reporting) {
+      _report();
+    } else {
+      setState(() => _held = null);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    final step = (max - min) / 20;
+    final color = dark ? Colors.white : LumoraColors.onPaper;
+    final step = _range / 20;
     return Semantics(
       slider: true,
-      label: label,
+      label: widget.label,
       value: _text(value),
-      increasedValue: _text((value + step).clamp(min, max)),
-      decreasedValue: _text((value - step).clamp(min, max)),
-      onIncrease: () => _set(value + step),
-      onDecrease: () => _set(value - step),
+      increasedValue: _text((value + step).clamp(widget.min, widget.max)),
+      decreasedValue: _text((value - step).clamp(widget.min, widget.max)),
+      onIncrease: () => _set(value + step, glide: true),
+      onDecrease: () => _set(value - step, glide: true),
       excludeSemantics: true,
-      child: Row(
-        children: [
-          Expanded(
-            child: LayoutBuilder(
-              builder: (context, box) {
-                // The knob stays inside the track at both ends.
-                final travel = box.maxWidth - 28;
-                return GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onHorizontalDragUpdate: (d) =>
-                      _set(value + d.delta.dx / travel * (max - min)),
-                  onTapUp: (d) => _set(
-                    min + (d.localPosition.dx - 14) / travel * (max - min),
-                  ),
-                  onDoubleTap: () => _set(neutral),
-                  child: SizedBox(
-                    height: 44,
-                    width: double.infinity,
-                    child: CustomPaint(
-                      painter: _SliderPainter(
-                        at: (value - min) / (max - min),
-                        neutral: (neutral - min) / (max - min),
-                        track: dark
-                            ? const Color(0x33FFFFFF)
-                            : LumoraColors.line,
+      child: LayoutBuilder(
+        builder: (context, box) => GestureDetector(
+          dragStartBehavior: DragStartBehavior.down,
+          behavior: HitTestBehavior.opaque,
+          onHorizontalDragStart: (d) {
+            _dragging = true;
+            // Caught while gliding, the scale stays where it is seen.
+            _startValue = widget.min + _shown * _range;
+            _startX = d.localPosition.dx;
+            _glide.value = 1;
+            _set(_startValue);
+          },
+          onHorizontalDragUpdate: (d) {
+            final next =
+                _startValue -
+                (d.localPosition.dx - _startX) / LumoraSlider.travel * _range;
+            _set(next);
+            // Pulled past an end, it answers at once when the finger turns round.
+            if (next < widget.min || next > widget.max) {
+              _startValue = value;
+              _startX = d.localPosition.dx;
+            }
+          },
+          onHorizontalDragEnd: (_) => _release(),
+          onHorizontalDragCancel: _release,
+          onTapUp: (d) {
+            // Counted here: a double-tap recognizer would hold back every tap.
+            final now = DateTime.now();
+            final again = now.difference(_lastTap) < kDoubleTapTimeout;
+            _lastTap = again ? DateTime(0) : now;
+            final off = d.localPosition.dx - box.maxWidth / 2;
+            _set(
+              again
+                  ? widget.neutral
+                  : value + off / LumoraSlider.travel * _range,
+              glide: true,
+            );
+          },
+          child: SizedBox(
+            height: LumoraSlider.height,
+            width: double.infinity,
+            child: Column(
+              children: [
+                SizedBox(
+                  height: 28,
+                  child: Center(
+                    child: Text(
+                      _text(value),
+                      maxLines: 1,
+                      textScaler: TextScaler.noScaling,
+                      style: LumoraText.number.copyWith(
+                        fontSize: 20,
+                        height: 1.2,
+                        color: color,
                       ),
                     ),
                   ),
-                );
-              },
+                ),
+                Expanded(
+                  child: RepaintBoundary(
+                    child: AnimatedBuilder(
+                      animation: _glide,
+                      builder: (context, _) => CustomPaint(
+                        size: Size.infinite,
+                        painter: _ScalePainter(
+                          at: _shown,
+                          neutral: _part(widget, widget.neutral),
+                          first: ((widget.min - widget.neutral) / _step - 1e-6)
+                              .ceil(),
+                          last: ((widget.max - widget.neutral) / _step + 1e-6)
+                              .floor(),
+                          gap: _step / _range,
+                          color: color,
+                          fill: dark ? LumoraColors.peach : LumoraColors.rose,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
-          SizedBox(
-            width: 50,
-            child: Text(
-              _text(value),
-              textAlign: TextAlign.end,
-              style: LumoraText.number.copyWith(
-                color: dark ? Colors.white : LumoraColors.onPaper,
-              ),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
 }
 
-class _SliderPainter extends CustomPainter {
-  const _SliderPainter({
+/// Positions are parts of the whole scale; lines are counted from [neutral].
+class _ScalePainter extends CustomPainter {
+  const _ScalePainter({
     required this.at,
     required this.neutral,
-    required this.track,
+    required this.first,
+    required this.last,
+    required this.gap,
+    required this.color,
+    required this.fill,
   });
 
   final double at;
   final double neutral;
-  final Color track;
+  final int first;
+  final int last;
+  final double gap;
+  final Color color;
+  final Color fill;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final middle = size.width / 2;
     final y = size.height / 2;
-    double x(double v) => 14 + v.clamp(0.0, 1.0) * (size.width - 28);
     final line = Paint()
-      ..strokeWidth = 5
-      ..strokeCap = StrokeCap.round
-      ..color = track;
-    canvas.drawLine(Offset(x(0), y), Offset(x(1), y), line);
-    if (at != neutral) {
-      line.color = LumoraColors.rose;
-      canvas.drawLine(Offset(x(neutral), y), Offset(x(at), y), line);
+      ..strokeWidth = 1.5
+      ..strokeCap = StrokeCap.round;
+    for (var i = first; i <= last; i++) {
+      final part = neutral + i * gap;
+      final x = middle + (part - at) * LumoraSlider.travel;
+      if (x < 0 || x > size.width) continue;
+      final long = i % 5 == 0;
+      final filled = at >= neutral
+          ? part >= neutral - 1e-6 && part <= at && at > neutral + 1e-6
+          : part <= neutral + 1e-6 && part >= at;
+      // Fades out towards both sides.
+      final near = 1 - (x - middle).abs() / middle;
+      final fade = (near * 2.6).clamp(0.0, 1.0);
+      line.color = filled
+          ? fill.withValues(alpha: fade)
+          : color.withValues(alpha: (long ? 0.7 : 0.32) * fade);
+      final half = i == 0
+          ? 10.0
+          : long
+          ? 8.5
+          : 5.0;
+      canvas.drawLine(Offset(x, y - half), Offset(x, y + half), line);
     }
-    if (neutral > 0 && neutral < 1) {
-      canvas.drawCircle(
-        Offset(x(neutral), y),
-        4,
-        Paint()..color = Colors.white,
-      );
-    }
-    final knob = Offset(x(at), y);
-    canvas.drawCircle(
-      knob.translate(0, 1.5),
-      12,
+    canvas.drawLine(
+      Offset(middle, y - 13),
+      Offset(middle, y + 13),
       Paint()
-        ..color = const Color(0x40000000)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3),
+        ..strokeWidth = 3
+        ..strokeCap = StrokeCap.round
+        ..color = color,
     );
-    canvas.drawCircle(knob, 12, Paint()..color = Colors.white);
-    canvas.drawCircle(knob, 4.5, Paint()..color = LumoraColors.rose);
   }
 
   @override
-  bool shouldRepaint(_SliderPainter old) =>
-      old.at != at || old.neutral != neutral || old.track != track;
+  bool shouldRepaint(_ScalePainter old) =>
+      old.at != at ||
+      old.neutral != neutral ||
+      old.first != first ||
+      old.last != last ||
+      old.gap != gap ||
+      old.color != color ||
+      old.fill != fill;
 }
 
 class LumoraSwitch extends StatelessWidget {

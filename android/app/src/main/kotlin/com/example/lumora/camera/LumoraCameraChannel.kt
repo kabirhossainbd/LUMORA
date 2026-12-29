@@ -44,6 +44,7 @@ class LumoraCameraChannel(
         channel.setMethodCallHandler(this)
         telemetryChannel.setStreamHandler(thermalMonitor)
         engine.onHistogramSample = { bins -> thermalMonitor.emitHistogram(bins) }
+        engine.onFaceVisible = { visible -> thermalMonitor.emitFaceVisible(visible) }
         engine.onCameraState = { state -> thermalMonitor.emitCameraState(state) }
         engine.onAudioLevel = { level -> thermalMonitor.emitAudioLevel(level) }
         LumoraNativeBridge.nativeRegisterEngine(engine)
@@ -139,6 +140,10 @@ class LumoraCameraChannel(
                 engine.setLut(cubeText, intensity)
                 result.success(null)
             }
+            "setLutIntensity" -> {
+                engine.setLutIntensity(call.argument<Number>("intensity")?.toFloat() ?: 1.0f)
+                result.success(null)
+            }
             "setFocusPoint" -> {
                 val x = call.argument<Number>("x")?.toFloat() ?: 0.5f
                 val y = call.argument<Number>("y")?.toFloat() ?: 0.5f
@@ -183,9 +188,12 @@ class LumoraCameraChannel(
                 engine.setPortraitBokeh(enabled)
                 result.success(null)
             }
-            "setBeautyLevel" -> {
-                val level = call.argument<Number>("level")?.toFloat() ?: 0f
-                engine.setBeautyLevel(level)
+            "setBeauty" -> {
+                engine.setBeauty(BeautySettings.fromMap(call.arguments as? Map<*, *> ?: emptyMap<Any, Any>()))
+                result.success(null)
+            }
+            "setFrame" -> {
+                engine.setFrame(call.argument<ByteArray>("png"))
                 result.success(null)
             }
             "setFrameAspect" -> {
@@ -391,13 +399,14 @@ class LumoraCameraChannel(
                 val originalPath = call.argument<String>("originalPath")
                 val recipe = call.argument<Map<String, Any?>>("recipe")
                 val cubeText = call.argument<String>("cubeText")
+                val frame = call.argument<ByteArray>("frame")
                 if (originalPath.isNullOrEmpty() || recipe == null) {
                     result.error("INVALID_ARGS", "originalPath and recipe are required.", null)
                     return
                 }
                 Thread {
                     runCatching {
-                        processPhotoOffThread(originalPath, recipe, cubeText)
+                        processPhotoOffThread(originalPath, recipe, cubeText, frame)
                     }.onSuccess { payload ->
                         mainHandler.post { result.success(payload) }
                     }.onFailure { err ->
@@ -491,6 +500,7 @@ class LumoraCameraChannel(
         originalPath: String,
         recipe: Map<String, Any?>,
         cubeText: String?,
+        framePng: ByteArray?,
     ): Map<String, Any> {
         val maxEdge = (recipe["maxEdge"] as? Number)?.toInt() ?: 0
         val rotationTurns = ((recipe["rotationQuarterTurns"] as? Number)?.toInt() ?: 0) % 4
@@ -562,6 +572,16 @@ class LumoraCameraChannel(
 
         val outBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         outBmp.copyPixelsFromBuffer(ByteBuffer.wrap(dstBytes))
+        if (framePng != null) {
+            val frame = BitmapFactory.decodeByteArray(framePng, 0, framePng.size)
+            if (frame != null) {
+                android.graphics.Canvas(outBmp).drawBitmap(
+                    frame, null, android.graphics.Rect(0, 0, w, h),
+                    android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG),
+                )
+                frame.recycle()
+            }
+        }
 
         val origFile = File(originalPath)
         val baseName = origFile.nameWithoutExtension

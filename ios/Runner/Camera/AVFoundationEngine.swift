@@ -19,6 +19,7 @@ final class AVFoundationEngine: NSObject {
   /// Receives "lost" when the system takes the camera away and "recovered" once it is back.
   var onCameraState: ((String) -> Void)?
   var onHistogram: (([Double]) -> Void)?
+  var onFaceVisible: ((Bool) -> Void)?
   /// Loudness from 0 to 1 while recording.
   var onAudioLevel: ((Double) -> Void)?
   private var lastAudioLevel = 0.0
@@ -122,6 +123,7 @@ final class AVFoundationEngine: NSObject {
 
       let metalRenderer = MetalPreviewRenderer(effects: self.effects)
       metalRenderer.onHistogram = self.onHistogram
+      metalRenderer.onFaceVisible = self.onFaceVisible
       let registeredId = self.textureRegistry.register(metalRenderer)
 
       let videoOutput = AVCaptureVideoDataOutput()
@@ -266,6 +268,10 @@ final class AVFoundationEngine: NSObject {
     effects.setLut(cubeText: cubeText, intensity: intensity)
   }
 
+  func setLutIntensity(_ intensity: Float) {
+    effects.update { $0.lutIntensity = max(0, min(1, intensity)) }
+  }
+
   func setAssists(focusPeaking: Bool, zebras: Bool, falseColor: Bool, histogram: Bool) {
     effects.update {
       $0.focusPeaking = focusPeaking
@@ -277,7 +283,10 @@ final class AVFoundationEngine: NSObject {
 
   func setPortraitBokeh(_ enabled: Bool) { effects.update { $0.portraitBlur = enabled } }
 
-  func setBeautyLevel(_ level: Float) { effects.update { $0.beauty = max(0, min(1, level)) } }
+  func setBeauty(_ settings: BeautySettings) { effects.update { $0.beauty = settings } }
+
+  /// Shows a see-through PNG over the picture and records it, or removes it when nil.
+  func setFrame(_ png: Data?) { effects.setFrame(png: png) }
 
   func setFrameAspect(_ aspect: Float) { effects.update { $0.frameAspect = aspect } }
 

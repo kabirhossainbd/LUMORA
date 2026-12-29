@@ -30,6 +30,7 @@ final class LumoraCameraChannel: NSObject {
     super.init()
     self.telemetryChannel.setStreamHandler(thermalMonitor)
     self.engine.onCameraState = { [weak self] in self?.thermalMonitor.emit(["cameraState": $0]) }
+    self.engine.onFaceVisible = { [weak self] in self?.thermalMonitor.emit(["faceVisible": $0]) }
     self.engine.onHistogram = { [weak self] in self?.thermalMonitor.emit(["histogram": $0]) }
     self.engine.onAudioLevel = { [weak self] in self?.thermalMonitor.emit(["audioLevel": $0]) }
     self.channel.setMethodCallHandler { [weak self] call, result in
@@ -121,6 +122,10 @@ final class LumoraCameraChannel: NSObject {
       let intensity = (args?["intensity"] as? NSNumber)?.floatValue ?? 1.0
       engine.setLut(cubeText: cubeText, intensity: intensity)
       result(nil)
+    case "setLutIntensity":
+      let args = call.arguments as? [String: Any]
+      engine.setLutIntensity((args?["intensity"] as? NSNumber)?.floatValue ?? 1.0)
+      result(nil)
     case "setFocusPoint":
       let args = call.arguments as? [String: Any]
       let x = (args?["x"] as? NSNumber)?.doubleValue ?? 0.5
@@ -166,9 +171,12 @@ final class LumoraCameraChannel: NSObject {
       let enabled = args?["enabled"] as? Bool ?? false
       engine.setPortraitBokeh(enabled)
       result(nil)
-    case "setBeautyLevel":
+    case "setBeauty":
+      engine.setBeauty(BeautySettings(map: call.arguments as? [String: Any] ?? [:]))
+      result(nil)
+    case "setFrame":
       let args = call.arguments as? [String: Any]
-      engine.setBeautyLevel((args?["level"] as? NSNumber)?.floatValue ?? 0)
+      engine.setFrame((args?["png"] as? FlutterStandardTypedData)?.data)
       result(nil)
     case "setFrameAspect":
       let args = call.arguments as? [String: Any]
@@ -334,8 +342,9 @@ final class LumoraCameraChannel: NSObject {
         return
       }
       let cubeText = args["cubeText"] as? String
+      let frame = (args["frame"] as? FlutterStandardTypedData)?.data
       DispatchQueue.global(qos: .userInitiated).async {
-        self.processPhotoOffThread(originalPath: originalPath, recipe: recipe, cubeText: cubeText, result: result)
+        self.processPhotoOffThread(originalPath: originalPath, recipe: recipe, cubeText: cubeText, framePng: frame, result: result)
       }
     case "saveToGallery":
       guard let args = call.arguments as? [String: Any],
@@ -386,6 +395,7 @@ final class LumoraCameraChannel: NSObject {
     originalPath: String,
     recipe: [String: Any],
     cubeText: String?,
+    framePng: Data?,
     result: @escaping FlutterResult
   ) {
     let maxEdge = (recipe["maxEdge"] as? NSNumber)?.intValue ?? 0
@@ -457,10 +467,13 @@ final class LumoraCameraChannel: NSObject {
               bytesPerRow: bytesPerRow,
               space: colorSpace,
               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ),
-            let outCg = ctx.makeImage() else {
+            ) else {
         return nil
       }
+      if let png = framePng, let frame = UIImage(data: png)?.cgImage {
+        ctx.draw(frame, in: CGRect(x: 0, y: 0, width: width, height: height))
+      }
+      guard let outCg = ctx.makeImage() else { return nil }
       return UIImage(cgImage: outCg)
     }
 

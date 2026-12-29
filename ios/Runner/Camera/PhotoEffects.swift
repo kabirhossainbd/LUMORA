@@ -9,7 +9,7 @@ enum PhotoEffects {
   private static let previewAspect: Float = 9.0 / 16.0
 
   static func isNeeded(_ values: CameraEffects.Values) -> Bool {
-    values.beauty > 0.01 || values.portraitBlur || values.frameAspect > 0.05
+    values.beauty.isOn || values.portraitBlur || values.frameAspect > 0.05
   }
 
   /// Returns a new upright JPEG that keeps the camera metadata, or nil if it cannot be made.
@@ -21,7 +21,7 @@ enum PhotoEffects {
           let source = CGImageSourceCreateWithData(photo as CFData, nil) else { return nil }
     var picture = image
 
-    if values.beauty > 0.01 || values.portraitBlur {
+    if values.beauty.isOn || values.portraitBlur {
       let width = Int(image.extent.width)
       let height = Int(image.extent.height)
       guard let input = MetalPreviewRenderer.makePool(width: width, height: height)
@@ -31,6 +31,7 @@ enum PhotoEffects {
       // The preview's color filter stays an editing step, and framing is a real crop below.
       look.lutIntensity = 0
       look.frameAspect = 0
+      look.frame = nil
       let aspect = Float(width) / Float(height)
       let scale = SIMD2<Float>(max(1, aspect / previewAspect), max(1, previewAspect / aspect))
       guard let output = renderer.processPhoto(input, values: look, screenScale: scale) else {

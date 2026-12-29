@@ -22,6 +22,7 @@ import android.util.Range
 import android.util.Size
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.example.lumora.camera.BeautySettings
 import com.example.lumora.camera.Camera2Engine
 import com.example.lumora.camera.EncoderChoice
 import com.example.lumora.camera.GlPreviewRenderer
@@ -118,7 +119,7 @@ class VideoRecordingTest {
                     val plain = takePhoto(engine)
                     assertTrue("plain photo is not square", plain.width != plain.height)
                     engine.setFrameAspect(1f)
-                    engine.setBeautyLevel(0.8f)
+                    engine.setBeauty(BeautySettings(smooth = 0.8f, slim = 0.5f, lipstick = 0.8f))
                     engine.setPortraitBokeh(true)
                 }
                 val started = System.nanoTime()

@@ -324,6 +324,7 @@ class ThermalTelemetry {
     this.histogram,
     this.audioLevel,
     this.cameraState,
+    this.faceVisible,
   });
 
   factory ThermalTelemetry.fromMap(Map<Object?, Object?> map) {
@@ -339,6 +340,7 @@ class ThermalTelemetry {
           .toList(growable: false),
       audioLevel: (map['audioLevel'] as num?)?.toDouble(),
       cameraState: map['cameraState'] as String?,
+      faceVisible: map['faceVisible'] as bool?,
     );
   }
 
@@ -351,6 +353,9 @@ class ThermalTelemetry {
   /// "lost" when the system takes the camera away, "recovered" once the
   /// preview is running again on the same texture, otherwise null.
   final String? cameraState;
+
+  /// Whether the face tools have found a face, or null when that did not change.
+  final bool? faceVisible;
 }
 
 class VideoTextureSession {
@@ -680,6 +685,13 @@ class LumoraCameraClient {
     });
   }
 
+  /// Changes only the strength of the current look, without sending its table again.
+  Future<void> setLutIntensity(double intensity) async {
+    await _channel.invokeMethod<void>('setLutIntensity', {
+      'intensity': intensity,
+    });
+  }
+
   Future<void> setFocusPoint({required double x, required double y}) async {
     final cx = x.clamp(0.0, 1.0);
     final cy = y.clamp(0.0, 1.0);
@@ -736,14 +748,14 @@ class LumoraCameraClient {
     await _channel.invokeMethod<void>('setFrameAspect', {'aspect': aspect});
   }
 
-  Future<void> setBeautyLevel(double level) async {
-    try {
-      await _channel.invokeMethod<void>('setBeautyLevel', {
-        'level': level.clamp(0.0, 1.0),
-      });
-    } on MissingPluginException {
-      // Ignore on unsupported test/desktop targets.
-    }
+  /// Sends the strengths and colors of the Beauty panel.
+  Future<void> setBeauty(Map<String, Object?> settings) async {
+    await _channel.invokeMethod<void>('setBeauty', settings);
+  }
+
+  /// Lays a see-through PNG over the picture and into videos, or removes it when null.
+  Future<void> setFrame(Uint8List? png) async {
+    await _channel.invokeMethod<void>('setFrame', {'png': png});
   }
 
   Future<CapturedPhoto> capturePhoto({bool captureRaw = false}) async {
@@ -895,6 +907,7 @@ class LumoraCameraClient {
     required String originalPath,
     required ImageEditRecipe recipe,
     String? cubeText,
+    Uint8List? frame,
   }) async {
     final result = await _channel.invokeMapMethod<Object?, Object?>(
       'processPhoto',
@@ -902,6 +915,7 @@ class LumoraCameraClient {
         'originalPath': originalPath,
         'recipe': recipe.toMap(),
         'cubeText': ?cubeText,
+        'frame': ?frame,
       },
     );
     if (result == null) {
